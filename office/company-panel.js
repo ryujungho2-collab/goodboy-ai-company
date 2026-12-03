@@ -55,6 +55,7 @@
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
     store.set("gb.tab", name);
     if (name === "projects") loadDiscover();
+    if (name === "memory") loadMemory();
   }
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
 
@@ -961,6 +962,39 @@
     try { discovered = await api("/api/discover"); } catch { discovered = []; }
     renderDiscover();
   }
+  // ---------- 공유 기억 ----------
+  // 직원들이 MCP 도구(memory_search · memory_add)로 함께 쓰는 기억. 여기선 사장님이 보고·찾고·남기고·지운다
+  async function loadMemory() {
+    const q = $("mem-q").value.trim(), scope = $("mem-scope").value;
+    const sel = $("mem-scope"), keep = sel.value;
+    sel.replaceChildren(new Option("전체", "all"), new Option("회사 전체 기억만", ""), ...projects.map((p) => new Option(p.name, p.id)));
+    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "all";
+    const qs = new URLSearchParams(); if (q) qs.set("q", q);
+    if (scope === "all") qs.set("all", "1"); else if (scope) qs.set("project", scope);
+    let r; try { r = await api("/api/memory?" + qs); } catch (e) { return toast(e.message, true); }
+    const st = r.stats || {};
+    $("mem-stats").textContent = `${st.count || 0}개 · 의미 검색 ${st.count ? Math.round((st.embedded / st.count) * 100) : 0}%`;
+    $("mem-stats").title = `임베딩: ${st.model} @ ${st.url} — 서버가 없으면 키워드로만 찾아요`;
+    const ul = $("mem-list");
+    if (!r.items.length) return ul.replaceChildren(el("li", "empty", q ? "찾는 기억이 없어요" : "아직 기억이 없어요. 직원들이 일하면서 남겨요."));
+    ul.replaceChildren(...r.items.map((m) => {
+      const li = el("li"), who = m.agent ? agentName(m.agent) : "사장님";
+      li.append(el("span", "", m.text), el("small", "", `${who} · ${m.project ? projName(m.project) || m.project : "회사 전체"} · ${m.at.slice(5, 10)}`));
+      const x = el("button", "x", "×"); x.type = "button"; x.title = "지우기";
+      x.onclick = async () => { if (!confirm("이 기억을 지울까요?")) return; await fetch(`/api/memory/${m.id}`, { method: "DELETE" }); loadMemory(); };
+      li.append(x); return li;
+    }));
+  }
+  let memT = null;
+  $("mem-q").oninput = () => { clearTimeout(memT); memT = setTimeout(loadMemory, 300); };
+  $("mem-scope").onchange = loadMemory;
+  $("mem-add").onclick = async () => {
+    const v = $("mem-new").value.trim(), scope = $("mem-scope").value; if (!v) return;
+    try { const r = await api("/api/memory", { text: v, project: scope && scope !== "all" ? scope : null }); toast(r.duplicate ? "이미 같은 기억이 있어요" : "남겼어요"); $("mem-new").value = ""; loadMemory(); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("mem-new").onkeydown = (e) => { if (e.key === "Enter") $("mem-add").click(); };
+
   tab(store.get("gb.tab", "order"));
   loadProjects().then(load);
   setInterval(load, 3000); setInterval(loadProjects, 10000);

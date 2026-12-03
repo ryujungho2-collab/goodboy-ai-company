@@ -28,11 +28,11 @@ async function company({ limits = null, config = {}, env: extraEnv = {} } = {}) 
   const limitsFile = path.join(dir, 'limits.json');
   fs.writeFileSync(limitsFile, JSON.stringify(limits || {}));
   const fakeLog = path.join(dir, 'fake.jsonl');
-  const env = { ...process.env, GB_DATA: data, GB_FAKE_ENGINE: '1', GB_FAKE_LOG: fakeLog, GB_LIMITS_FILE: limitsFile, CODEX_HOME: path.join(dir, 'codex-home'), GB_NO_TERMINAL: '1', ...extraEnv };
+  const env = { ...process.env, GB_DATA: data, GB_FAKE_ENGINE: '1', GB_FAKE_LOG: fakeLog, GB_LIMITS_FILE: limitsFile, CODEX_HOME: path.join(dir, 'codex-home'), GB_NO_TERMINAL: '1', GEMINI_CLI_HOME: path.join(dir, 'gemini-real'), ...extraEnv };
   const server = spawn(process.execPath, [path.join(ROOT, 'tools', 'server.mjs')], { env, stdio: 'ignore', windowsHide: true });
   const base = `http://127.0.0.1:${port}`;
-  const api = async (url, body) => {
-    const res = await fetch(base + url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const api = async (url, body, method) => {
+    const res = await fetch(base + url, body === undefined ? {} : { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) { const e = new Error(j.error || res.statusText); e.status = res.status; throw e; }
     return j;
@@ -556,5 +556,27 @@ test('리뷰 모드 — 리뷰어가 동료 업무의 diff 를 받고, 우선순
     assert.equal(r.structured.verdict, 'needs-fix');
     assert.deepEqual(r.structured.findings.map((f) => f.priority), ['P1', 'P3'], '우선순위 순');
     assert.equal(r.structured.findings[0].file, 'usagi.txt');
+  } finally { await c.stop(); }
+});
+
+test('공유 기억 — 모든 엔진(Claude·Codex·Gemini)이 기억 도구를 받고, 보고서 learned 가 기억에 쌓여 검색된다', async () => {
+  const c = await company({ env: { GB_MEMORY_NO_EMBED: '1' } });
+  try {
+    for (const [to, text] of [['kongi', '일 [[learn:빌드는 npm run build 로 한다]]'], ['rakko', '리뷰'], ['shisa', '디자인'], ['pago', '일']]) {
+      const t = await c.api('/api/request', { text, to, project: 'proj' });
+      await untilReport(c, t.id);
+    }
+    const calls = c.calls().filter((x) => x.kind !== 'plan');
+    for (const e of ['claude', 'codex', 'gemini']) {
+      const x = calls.find((y) => y.engine === e);
+      assert.equal(x.memory, true, `${e} 가 기억 도구를 받음`);
+      assert.match(x.prompt, /memory_search/, `${e} 지시에 기억 사용 규칙`);
+    }
+    assert.equal(calls.find((y) => y.engine === 'prospero').memory, false, 'Prospero 는 MCP 없음');
+    const m = await c.api('/api/memory?q=' + encodeURIComponent('npm run build') + '&project=proj');
+    assert.equal(m.items[0]?.text, '빌드는 npm run build 로 한다');
+    assert.equal(m.items[0]?.agent, 'kongi');
+    await c.api('/api/memory/' + m.items[0].id, {}, 'DELETE');
+    assert.equal((await c.api('/api/memory?project=proj')).items.length, 0, '사장님이 지울 수 있다');
   } finally { await c.stop(); }
 });

@@ -36,6 +36,7 @@
       <button data-tab="reports">📄 보고서 <i id="rep-badge" hidden></i></button>
       <button data-tab="papers">📚 연구</button>
       <button data-tab="tasks">🗂️ 업무</button>
+      <button data-tab="memory">🧠 기억</button>
       <button data-tab="team">🐾 직원</button>
     </nav>
 
@@ -116,6 +117,17 @@
       <p class="filter-count" id="task-count" role="status" aria-live="polite" aria-atomic="true"></p>
       <ul id="tasks" class="list"></ul>
       <button type="button" class="ghost task-more" id="task-more" hidden>업무 더 보기</button>
+    </section>
+
+    <section class="pane" data-pane="memory">
+      <h2>🧠 공유 기억 <small id="mem-stats"></small></h2>
+      <p class="o-hint">Claude·Codex·Gemini 직원이 일하면서 함께 쓰는 기억이에요. 일을 시작할 때 찾아보고, 알아낸 사실을 남겨요. 비슷한 뜻으로도 찾아져요.</p>
+      <div class="panel-filters" role="group" aria-label="기억 찾기">
+        <label class="filter-search">찾기<input id="mem-q" type="search" placeholder="예: 로그인 버그, 테스트 방법" aria-controls="mem-list"></label>
+        <label>범위<select id="mem-scope" aria-controls="mem-list"><option value="all">전체</option></select></label>
+      </div>
+      <ul id="mem-list" class="brief mem"></ul>
+      <div class="mem-add"><input id="mem-new" type="text" placeholder="직원들이 알아야 할 사실 남기기 (키·비밀번호는 안 돼요)"><button type="button" class="ghost sm" id="mem-add">남기기</button></div>
     </section>
 
     <section class="pane" data-pane="team">

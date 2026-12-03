@@ -77,6 +77,27 @@ node --test tools/test/harness.test.mjs
 
 프로젝트별 검증 명령(예: `npm test`)은 프로젝트 탭의 "🧪 검증 명령 설정"에서 정합니다.
 
+## 공유 기억 (모든 AI 직원이 함께 쓰는 기억)
+
+Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁니다. 일을 시작할 때 `memory_search` 로 동료가
+알아낸 것을 찾고, 쓸모 있는 사실을 알게 되면 `memory_add` 로 남깁니다. 보고서의 `learned` 도 자동으로 쌓입니다.
+화면의 **🧠 기억** 탭에서 보고·찾고·남기고·지울 수 있습니다.
+
+- 저장: `company/memory.db` (SQLite, Node 24 내장 `node:sqlite` — 설치 없음). `company/` 라서 Git 에 올라가지 않습니다.
+- 검색: 키워드(FTS5 trigram, 한국어 부분 일치) + 의미 검색(임베딩) 하이브리드. 다른 말·다른 언어로 물어도 찾습니다.
+- 임베딩: OpenAI 호환 `/embeddings` 서버. 기본은 로컬 Ollama — `ollama pull bge-m3` 한 번이면 됩니다 (1.2GB, 한국어 검색 비교에서 가장 정확했음).
+  Ollama 가 없으면 키워드 검색만 하고, 나중에 켜지면 빠진 임베딩을 알아서 채웁니다.
+- 연결: 워커가 직원마다 자동으로 붙입니다 (Claude `--mcp-config`, Codex `-c mcp_servers.memory.*`,
+  Gemini 직원 전용 `GEMINI_CLI_HOME`). 사용자의 전역 CLI 설정은 건드리지 않습니다. 로컬 직원(Prospero)은 MCP 가 없어 빠집니다.
+- 안전: 키·토큰·비밀번호처럼 보이는 내용은 저장을 거부합니다.
+- 내 Claude Code 창에서도 쓰기: `claude mcp add goodboy-memory -- node <프로젝트>/tools/memory-mcp.mjs`
+
+| 설정 (`company/config.json`) | 기본 | 뜻 |
+|---|---|---|
+| `memory` | `true` | `false` 면 기억 도구를 붙이지 않음 |
+| `memoryEmbedUrl` | `http://localhost:11434/v1/` | 임베딩 서버 (OpenAI 호환) |
+| `memoryEmbedModel` | `bge-m3` | 임베딩 모델 |
+
 ## 사무실 그림 바꾸기 (`office/office/*.webp`)
 
 | 파일 | 크기 | 만드는 곳 |

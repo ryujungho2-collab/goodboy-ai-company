@@ -24,7 +24,7 @@
 .lm-v { font-variant-numeric: tabular-nums; font-weight: 700; }
 
 #tabs { display: flex; gap: 2px; border-bottom: 1px solid #e6e1db; position: sticky; top: -1px; background: #fff; z-index: 2; }
-#tabs button { flex: 1; border: 0; background: none; padding: 9px 2px 8px; font-size: 12.5px; font-weight: 600; color: #8b8580; border-bottom: 2.5px solid transparent; white-space: nowrap; position: relative; }
+#tabs button { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 9px 1px 8px; font-size: 12px; letter-spacing: -.2px; font-weight: 600; color: #8b8580; border-bottom: 2.5px solid transparent; white-space: nowrap; position: relative; }
 #tabs button.on { color: #2b2622; border-bottom-color: #f0849c; }
 #rep-badge { position: absolute; top: 2px; right: 0; background: #e5484d; color: #fff; font-style: normal; font-size: 10px; min-width: 15px; height: 15px; line-height: 15px; border-radius: 8px; padding: 0 4px; }
 .pane { display: none; padding: 2px 0 16px; }
@@ -422,3 +422,10 @@ ul.brief { list-style: none; margin: 8px 0 4px; padding: 6px 0 0; border-top: 1p
 ul.brief li { display: flex; gap: 6px; align-items: flex-start; padding: 2px 0; }
 ul.brief li span { flex: 1; } ul.brief li small { color: #a49d97; white-space: nowrap; }
 ul.brief .x { border: 0; background: none; color: #b0a9a3; cursor: pointer; font-size: 14px; line-height: 1; }
+
+/* 공유 기억 */
+ul.brief.mem { border-top: 0; font-size: 13px; }
+ul.brief.mem li { padding: 6px 0; border-bottom: 1px dashed #ece7e1; flex-wrap: wrap; }
+ul.brief.mem li span { flex: 1 1 100%; } ul.brief.mem li small { flex: 1; }
+ul.brief.mem li.empty { color: #a49d97; border: 0; }
+.mem-add { display: flex; gap: 6px; margin-top: 10px; } .mem-add input { flex: 1; min-width: 0; }

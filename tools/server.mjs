@@ -10,6 +10,7 @@ import { cachedInfo, discover, pickFolder, openFolder } from './projects.mjs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { tree, search, preview, saveAttachment, attachmentPath, IMG } from './files.mjs';
 import { allLimits, engineKey, leftOf } from './limits.mjs';
+import { addMemory, searchMemory, recentMemory, forgetMemory, memoryStats } from './memory.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
 const WEB = path.join(ROOT, 'office');
@@ -104,6 +105,18 @@ http.createServer(async (req, res) => {
       return send(res, 200, p);
     }
     if (req.method === 'POST' && url.pathname === '/api/pick-folder') return send(res, 200, { path: await pickFolder() });
+    // 공유 기억 — 보기·찾기(q)·사장님이 남기기·지우기. project 를 주면 그 프로젝트 + 회사 전체, all=1 이면 전부
+    if (req.method === 'GET' && url.pathname === '/api/memory') {
+      const q = url.searchParams.get('q') || '', project = url.searchParams.get('project') || null, all = url.searchParams.get('all') === '1';
+      const items = q ? await searchMemory(q, { project, all, limit: 30 }) : recentMemory({ project, all, limit: 100 });
+      return send(res, 200, { items, stats: memoryStats() });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/memory') {
+      const { text = '', project = null, tags = [] } = await body(req);
+      try { return send(res, 200, await addMemory({ text, project, tags, kind: 'boss' })); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    const mem = url.pathname.match(/^\/api\/memory\/(\d+)$/);
+    if (req.method === 'DELETE' && mem) return send(res, 200, { ok: forgetMemory(mem[1]) });
     const bm = url.pathname.match(/^\/api\/projects\/([^/]+)\/brief$/);
     if (req.method === 'POST' && bm) {
       const p = getProject(decodeURIComponent(bm[1])); if (!p) return send(res, 404, { error: '프로젝트 없음' });

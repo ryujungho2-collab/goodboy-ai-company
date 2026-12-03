@@ -4,13 +4,15 @@
 // 치이카와(팀장)가 받은 사장님 지시는 '분배 모드': 팀원에게 업무를 나눠 주고 각자의 워커를 띄운다.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn, execSync, execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ROOT, DATA, ROSTER, VOICE, voiceMsg, nameOf, getAgents, withLock, getTask, getTasks, updateTask, addTask, setAgent, logEvent, addReport, getReports, updateReport, launchWorker, getProject, getPaper, updatePaper, PAPERS_DIR,
          getConfig, saveConfig, agentModel, agentEffort, validModel, validEffort, addProjectBrief } from './lib.mjs';
 import { snapshot, changesSince, projectInfo } from './projects.mjs';
 import { ATTACH } from './files.mjs';
 import { parseQuery, arxivById, arxivSearch, doiMeta, downloadPdf, savePdf, extractText } from './papers.mjs';
+import { addMemory } from './memory.mjs';
 import { addGeminiUsage, markGeminiExhausted, geminiExhausted, allLimits, engineKey, exhaustedEngines } from './limits.mjs';
 
 // node tools/worker.mjs <업무ID>                                  — 담당자가 일한다
@@ -243,7 +245,7 @@ ${context()}${briefText()}
 ${task.desc && task.desc !== task.title ? task.desc : ''}
 ${task.feedback ? `\n사장님/팀장의 수정 요청: ${task.feedback}\n` : ''}${criteriaText()}${task.from === 'boss' || task.followOf ? recentContext() : ''}${isReviewTask() ? reviewDiff() + REVIEW_RULES : ''}
 ${attachments()}
-${RULES}
+${memoryOn() ? MEMORY_RULES : ''}${RULES}
 ${voiceRule(who)}`;
 }
 // 지난 세션에 이어 보낼 짧은 지시 — 프로젝트 설명·첨부는 세션에 이미 있다
@@ -372,8 +374,68 @@ async function preflightLocal() {
 // GB_FAKE_ENGINE=1 이면 실제 CLI 대신 가짜 엔진(tools/fake-engine.mjs)을 띄운다 — 하네스 테스트용, 토큰 0
 const FAKE = process.env.GB_FAKE_ENGINE === '1';
 const launch = (bin, args, opts) => FAKE
-  ? spawn(process.execPath, [path.join(ROOT, 'tools', 'fake-engine.mjs'), engine, ...args], { cwd: opts.cwd, stdio: opts.stdio, windowsHide: true })
+  ? spawn(process.execPath, [path.join(ROOT, 'tools', 'fake-engine.mjs'), engine, ...args], { cwd: opts.cwd, stdio: opts.stdio, windowsHide: true, env: opts.env })
   : spawn(bin, args, opts);
+// ---------- 공유 기억 (MCP) ----------
+// 모든 엔진(Claude·Codex·Gemini)에 같은 기억 도구(tools/memory-mcp.mjs)를 붙인다. Prospero 는 MCP 를 못 써서 빠진다.
+// 누가·어느 프로젝트·어느 업무인지는 환경 변수로 넘겨 기억에 작성자가 남는다. config.json 의 memory: false 면 끈다.
+const memoryOn = () => engine !== 'prospero' && getConfig().memory !== false;
+const MEM_TOOLS = ['memory_search', 'memory_add', 'memory_recent'];
+function memoryServer() {
+  return { command: process.execPath, args: ['--no-warnings', path.join(ROOT, 'tools', 'memory-mcp.mjs')],
+    env: { GB_AGENT: who, GB_PROJECT: project?.id || '', GB_TASK: task.id, GB_DATA: DATA } };
+}
+function memoryArgs() {
+  if (!memoryOn()) return { args: [], env: null, tools: [] };
+  const m = memoryServer(), base = path.join(LOGS, `${task.id}.${who}`);
+  if (engine === 'claude') {
+    fs.writeFileSync(`${base}.mcp.json`, JSON.stringify({ mcpServers: { memory: m } }));
+    return { args: ['--mcp-config', `${base}.mcp.json`], env: null, tools: MEM_TOOLS.map((t) => `mcp__memory__${t}`) };
+  }
+  if (engine === 'codex') {   // -c 값은 TOML — JSON 문자열은 TOML 기본 문자열과 같은 꼴이라 그대로 쓴다
+    const env = Object.entries(m.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
+    return { args: ['-c', `mcp_servers.memory.command=${JSON.stringify(m.command)}`, '-c', `mcp_servers.memory.args=${JSON.stringify(m.args)}`,
+      '-c', `mcp_servers.memory.env={ ${env} }`, '-c', 'mcp_servers.memory.default_tools_approval_mode="approve"'], env: null, tools: [] };   // exec 는 승인창이 없어서 미리 허용
+  }
+  if (engine === 'gemini') return geminiHome(m);
+  return { args: [], env: null, tools: [] };
+}
+// Gemini CLI 는 실행마다 MCP 를 붙이는 옵션이 없다 → 직원 전용 홈(GEMINI_CLI_HOME, OS 임시 폴더)을 만들어
+// 사장님 설정 + 신뢰 폴더 + 기억 서버를 넣는다. 사장님의 ~/.gemini 는 건드리지 않는다.
+// 인증: API 키는 ~/.gemini/.env 에서 읽어 환경 변수로만 넘기고(파일 복사 안 함), Google 로그인은 자격 파일을 링크한다.
+function geminiHome(m) {
+  const real = path.join(process.env.GEMINI_CLI_HOME || os.homedir(), '.gemini');
+  // 회사 폴더마다 따로 (테스트용 임시 회사와 섞이지 않게) — 자격 파일이 프로젝트 폴더 안에 생기지 않도록 OS 임시 폴더에
+  const tag = createHash('sha1').update(DATA).digest('hex').slice(0, 8);
+  const home = path.join(os.tmpdir(), 'goodboy-gemini', tag, who), dir = path.join(home, '.gemini');
+  fs.mkdirSync(dir, { recursive: true });
+  const readJ = (f) => { try { return JSON.parse(fs.readFileSync(path.join(real, f), 'utf8')); } catch { return {}; } };
+  const user = readJ('settings.json');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), memory: { ...m, trust: true } } }, null, 2));
+  const trust = { ...readJ('trustedFolders.json') };
+  // 신뢰 안 된 폴더에선 Gemini 가 MCP 를 끈다 → 이번 작업 폴더만 신뢰로 추가
+  for (const d of [cwd, ...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])]) trust[path.resolve(d)] = 'TRUST_FOLDER';
+  fs.writeFileSync(path.join(dir, 'trustedFolders.json'), JSON.stringify(trust, null, 2));
+  for (const f of ['oauth_creds.json', 'google_accounts.json']) {
+    const src = path.join(real, f), dst = path.join(dir, f);
+    if (!fs.existsSync(src)) continue;
+    try { fs.rmSync(dst, { force: true }); fs.linkSync(src, dst); } catch { try { fs.copyFileSync(src, dst); } catch {} }
+  }
+  const env = { GEMINI_CLI_HOME: home };
+  try {
+    for (const line of fs.readFileSync(path.join(real, '.env'), 'utf8').split(/\r?\n/)) {
+      const kv = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+      if (kv && !process.env[kv[1]]) env[kv[1]] = kv[2].replace(/^(['"])(.*)\1$/, '$2');
+    }
+  } catch {}
+  return { args: [], env, tools: [] };
+}
+const MEMORY_RULES = `
+공유 기억: 회사 공유 기억 도구(memory_search · memory_add · memory_recent)가 있어. 동료 AI들이 이 프로젝트와 회사 전체에서 알아낸 것이 들어 있어.
+- 일을 시작할 때 memory_search 로 관련 기억을 먼저 찾아봐 (막혔을 때도).
+- 일하다가 동료에게 쓸모 있는 사실(빌드·테스트 방법, 핵심 파일, 결정과 이유, 함정과 해결)을 알게 되면 memory_add 로 한 가지씩 남겨. 키·토큰·비밀번호는 절대 넣지 마.
+`;
+
 function findCodex() {
   if (process.env.CODEX_BIN) return process.env.CODEX_BIN;
   const cfg = getConfig();
@@ -488,6 +550,7 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
     // 보고서를 받는 실행이면 최종 답 모양을 스키마로 강제 (지원하는 엔진만)
     const cbin = engine === 'claude' && !FAKE ? claudeBin() : null, direct = FAKE || !!cbin || process.platform !== 'win32';
     const schema = report && !noSchema && useSchema() && (engine === 'codex' || (engine === 'claude' && direct));
+    const mem = memoryArgs(), env = mem.env ? { ...process.env, ...mem.env } : undefined;
     if (engine === 'prospero') {
       const args = ['run', '-C', cwd, '-c', prosperoIni(), '-m', `local/${myModel || model || ROSTER[who].model}`, ...(readOnly ? ['-r', 'readonly'] : []),
         ...(getConfig().prosperoState ? ['--state', getConfig().prosperoState] : []), ...(resume ? ['--resume', resume] : []), capArg(String(prompt))];
@@ -495,24 +558,24 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
     } else if (engine === 'codex' && resume) {
       // 지난 세션 이어가기 — exec resume 에는 -s/-C 가 없어서 샌드박스는 설정값으로, 폴더는 cwd 로 준다
       const args = ['exec', 'resume', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${readOnly ? 'read-only' : 'workspace-write'}`, ...(schema ? ['--output-schema', schemaFile()] : []),
-        '-o', outFile, ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), resume, '-'];
+        '-o', outFile, ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, resume, '-'];
       child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } else if (engine === 'codex') {
-      const args = ['exec', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), '-'];
+      const args = ['exec', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, '-'];
       child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } else if (engine === 'gemini') {
       // 지시는 stdin 으로, -p 는 짧은 안내만 (Gemini CLI 는 -p 내용을 stdin 뒤에 붙인다)
       const gModel = model || getConfig().geminiModel || 'gemini-3.8-flash';
       const args = ['-p', '"Follow the instructions above."', '-m', gModel, '--output-format', 'stream-json', '--approval-mode', readOnly ? 'plan' : 'auto_edit',
         ...[...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])].flatMap((d) => ['--include-directories', `"${d}"`])];
-      child = launch(process.platform === 'win32' ? 'gemini.cmd' : 'gemini', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' });
+      child = launch(process.platform === 'win32' ? 'gemini.cmd' : 'gemini', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32', env });
     } else {
       const q = (x) => (direct ? x : `"${x}"`);                         // 셸을 거칠 때만 따옴표로 감싼다
       const tools = [...(readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch']),
         ...['Bash(git status:*)', 'Bash(git log:*)', 'Bash(git diff:*)', ...(readOnly ? [] : ['Bash(npm test:*)', 'Bash(npm run:*)'])].map(q),
-        ...(readOnly && R.web ? ['WebSearch', 'WebFetch'] : [])].join(',');   // 연구팀(모몽가·쿠리만쥬)은 읽기 전용이어도 웹 검색 가능
+        ...(readOnly && R.web ? ['WebSearch', 'WebFetch'] : []), ...mem.tools].join(',');   // 연구팀(모몽가·쿠리만쥬)은 읽기 전용이어도 웹 검색 가능
       const dirs = [...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])];
-      const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
+      const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
         ...(resume ? ['--resume', resume] : ['--session-id', (sessionId = randomUUID())])];   // 세션 ID 를 미리 정해 두고, 이어갈 땐 --resume
       child = cbin && !FAKE ? launch(cbin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
         : launch(process.platform === 'win32' ? 'claude.cmd' : 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !FAKE });
@@ -925,6 +988,8 @@ async function work() {
     const rep = addReport({ from: who, title: task.title, body, task: task.id, project: task.project, changes, diffStat, structured: sr });
     if (check || r.repaired) updateReport(rep.id, { ...(check ? { check } : {}), ...(r.repaired ? { repaired: true } : {}) });
     if (project && sr?.learned?.length) { try { const added = addProjectBrief(project.id, sr.learned, { from: who, task: task.id }); if (added) logEvent(who, 'say', `📘 프로젝트 브리핑에 ${added}개 남겼어요`, { task: task.id }); } catch {} }
+    // 보고서 learned 는 공유 기억에도 (다른 프로젝트·다른 엔진의 동료도 찾을 수 있게)
+    if (getConfig().memory !== false && sr?.learned?.length) for (const t of sr.learned) { try { await addMemory({ text: t, kind: 'learned', project: project?.id || null, agent: who, task: task.id }); } catch {} }
     updateTask(task.id, { status: 'review', note: sr ? sr.headline : r.summary, report: rep.id, pid: null });
     setAgent(who, { status: 'idle', task: null, message: `${voiceMsg(who, 'report')} 📄` });
     logEvent(who, 'report', `${rep.id} 보고서 제출: ${task.title}${changes.length ? ` (파일 ${changes.length}개 변경)` : ''}`, { report: rep.id, to: 'boss', task: task.id });

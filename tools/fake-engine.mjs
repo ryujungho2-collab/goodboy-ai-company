@@ -42,7 +42,11 @@ const kind = /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
   : /질문했어 \(반려 아님\)|사장님 질문:/.test(prompt) ? 'answer'
   : 'work';
 
-if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt }) + '\n');
+if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt,
+  // 공유 기억(MCP)을 받았는지 — Claude --mcp-config · Codex -c mcp_servers.memory.* · Gemini 직원 전용 홈(GEMINI_CLI_HOME)
+  memory: engine === 'claude' ? !!val('--mcp-config') && (val('--allowedTools') || '').includes('mcp__memory__memory_search')
+    : engine === 'codex' ? args.some((a) => a.startsWith('mcp_servers.memory.command='))
+    : engine === 'gemini' ? (() => { try { return /"memory"/.test(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')); } catch { return false; } })(): false }) + '\n');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (marks.slow) await sleep(Number(marks.slow[0]) || 60000);
