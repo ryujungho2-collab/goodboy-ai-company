@@ -1,0 +1,91 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>sprite import</title></head>
+<body>
+<pre id="out"></pre>
+<script src="import-manifest.js"></script>
+<script>
+// 직접 고른 그림(office/custom/<캐릭터>/front.png 등)을 사무실 시트 규격(칸 220×280, 발끝 아래)으로 바꾼다.
+// 그림이 몇 장뿐이어도 되게, 자세마다 쓸 그림을 정하고 없으면 front 로 대신한다. 걷기는 흔들림·기울임으로 만든다.
+const CW = 220, CH = 280, FY = 278;
+const M = IMPORT_MANIFEST;   // { stand, base: {종: 기준키배율}, species: {종: {front: 'url', ...}} }
+
+// 시트 칸마다 쓸 그림 종류 — tools/sprites/gen.html 의 SHEETS 자세 순서와 같다
+const KINDS = {
+  '':    ['front', 'front', 'front', 'backSit', 'sit', 'front', 'happy', 'front'],
+  '2':   ['front', 'front', 'happy', 'front', 'happy', 'front', 'phone', 'front'],
+  '3':   ['front', 'front', 'front', 'back', 'back', 'back', 'back', 'sit'],
+  'mini':['front', 'happy', 'front', 'happy', 'happy', 'front', 'front', 'back'],
+  'phone':['front', 'phone', 'phone', 'phone', 'sit', 'sit', 'backSit', 'sit'],
+  'walk':[...Array.from({ length: 8 }, (_, n) => 'wf' + n), ...Array.from({ length: 8 }, (_, n) => 'wb' + n), 'wf2', 'wf6', 'wb2', 'wb6'],
+};
+const FALLBACK = { happy: ['front'], phone: ['front'], sit: ['front'], back: ['front'], backSit: ['back', 'front'] };
+
+const load = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('못 읽음: ' + src)); i.src = src; });
+
+// 배경 지우기(모서리 색과 비슷한 픽셀을 가장자리부터 채워 투명하게) + 그림 부분만 잘라내기
+function clean(img) {
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+  const W = c.width, H = c.height, im = x.getImageData(0, 0, W, H), d = im.data;
+  const corners = [0, W - 1, (H - 1) * W, H * W - 1];
+  if (corners.some((i) => d[i * 4 + 3] > 200)) {               // 배경이 투명하지 않을 때만
+    const [r0, g0, b0] = [0, 1, 2].map((k) => d[corners[0] * 4 + k]);
+    const near = (i) => Math.abs(d[i * 4] - r0) + Math.abs(d[i * 4 + 1] - g0) + Math.abs(d[i * 4 + 2] - b0) < 60;
+    const seen = new Uint8Array(W * H), st = [];
+    for (let i = 0; i < W; i++) st.push(i, (H - 1) * W + i);
+    for (let j = 0; j < H; j++) st.push(j * W, j * W + W - 1);
+    while (st.length) {
+      const i = st.pop(); if (seen[i] || !near(i)) continue; seen[i] = 1; d[i * 4 + 3] = 0;
+      const px = i % W, py = (i / W) | 0;
+      if (px > 0) st.push(i - 1); if (px < W - 1) st.push(i + 1); if (py > 0) st.push(i - W); if (py < H - 1) st.push(i + W);
+    }
+    x.putImageData(im, 0, 0);
+  }
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) if (d[(j * W + i) * 4 + 3] > 40) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j; }
+  if (x1 < 0) return c;
+  const o = document.createElement('canvas'); o.width = x1 - x0 + 1; o.height = y1 - y0 + 1;
+  o.getContext('2d').drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+  return o;
+}
+
+function topOf(c, i) {
+  const d = c.getContext('2d').getImageData(i * CW, 0, CW, CH).data;
+  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) if (d[(y * CW + x) * 4 + 3] > 40) return y;
+  return FY;
+}
+
+(async () => {
+  const out = { sheets: {}, heights: {}, errors: [] };
+  for (const [sp, files] of Object.entries(M.species)) {
+    const src = {};
+    for (const [k, url] of Object.entries(files)) { try { src[k] = clean(await load(url)); } catch (e) { out.errors.push(e.message); } }
+    if (!src.front) { out.errors.push(`${sp}: front 그림이 없어 건너뜀`); continue; }
+    const pick = (k) => src[k] || (FALLBACK[k] || []).map((f) => src[f]).find(Boolean) || src.front;
+    const H = M.stand * (M.base[sp] || 1) * 0.97;               // 서 있는 키 — 지금 그림과 같은 크기로
+    const draw = (ctx, i, im, { scale = 1, bob = 0, rot = 0 } = {}) => {
+      const k = Math.min(H * scale / im.height, (CW - 8) / im.width);
+      const w = im.width * k, h = im.height * k;
+      ctx.save(); ctx.beginPath(); ctx.rect(i * CW, 0, CW, CH); ctx.clip();
+      ctx.translate(i * CW + CW / 2, FY + bob); ctx.rotate(rot);
+      ctx.drawImage(im, -w / 2, -h, w, h); ctx.restore();
+    };
+    for (const [tail, kinds] of Object.entries(KINDS)) {
+      const name = sp + tail, c = document.createElement('canvas'); c.width = CW * kinds.length; c.height = CH;
+      const ctx = c.getContext('2d');
+      kinds.forEach((kind, i) => {
+        const w = /^w([fb])(\d)$/.exec(kind);
+        if (w) {                                                // 걷기: walk1/walk2 가 있으면 번갈아, 없으면 흔들기
+          const p = +w[2] / 8 * Math.PI * 2, s = Math.sin(p);
+          const im = w[1] === 'b' ? pick('back') : (src.walk1 && src.walk2 ? (s >= 0 ? src.walk1 : src.walk2) : src.walk1 || src.front);
+          draw(ctx, i, im, { bob: -Math.abs(s) * 7, rot: s * 0.07 });
+        } else draw(ctx, i, pick(kind), { scale: /sit/i.test(kind) ? 0.86 : 1, bob: kind === 'happy' && !src.happy ? -6 : 0 });
+      });
+      out.heights[name] = kinds.map((_, i) => +((FY - topOf(c, i)) / M.stand).toFixed(3));
+      out.sheets[name] = c.toDataURL('image/webp', 0.92);
+    }
+  }
+  document.getElementById('out').textContent = JSON.stringify(out);
+})().catch((e) => { document.getElementById('out').textContent = JSON.stringify({ sheets: {}, heights: {}, errors: [String(e)] }); });
+</script>
+</body></html>

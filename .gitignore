@@ -24,3 +24,7 @@ Desktop.ini
 
 # Claude Code plugin (oh-my-claudecode) local state.
 /.omc/
+
+# Hand-picked character art (office/custom) is personal; never commit it.
+/office/custom/
+/tools/sprites/import-manifest.js
