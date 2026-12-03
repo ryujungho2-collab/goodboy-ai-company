@@ -1,0 +1,295 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>sprite gen</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Good Boy 사무실 캐릭터 스프라이트 생성기 — 치이카와 그림체(개인 감상용 팬아트)를 Canvas 로 직접 그린다.
+// 그림체 규칙: 머리·몸이 하나로 이어진 실루엣(목선 없음), 납작한 떡 머리, 짧은 팔다리, 가는 갈색 외곽선,
+//            하이라이트 있는 작은 세로 눈, 빗금 볼터치, 아주 작은 입.
+// 시트 규격은 사무실 엔진과 같다: 칸 220×280, 발끝 = 칸 아래, 가로 한 줄.
+const CW = 220, CH = 280, FY = 278, CX = 110;
+const LW = 3.6;   // 사무실에선 1/3 정도로 줄어 보이므로 선을 조금 굵게
+
+const SPECIES = {
+  chiikawa:  { fur: '#ffffff', line: '#4b3b38', ear: 'round', earIn: '#f9d3d3', mouth: 'small', eye: 'std', tail: 'nub' },
+  hachiware: { fur: '#ffffff', line: '#3f4459', ear: 'cat', pat: '#86a3d4', earIn: '#f7c9cd', mouth: 'cat', eye: 'std', tail: 'cat' },
+  usagi:     { fur: '#f7e4a4', line: '#6a5634', ear: 'bunny', mouth: 'usagi', eye: 'dot', tail: 'puff', head: [76, 62] },
+  momonga:   { fur: '#ffffff', line: '#4d4157', ear: 'small', earIn: '#e7cdea', mouth: 'small', eye: 'big', tail: 'fluffy' },
+  kurimanju: { fur: '#f6dfae', line: '#5e3f22', ear: 'none', mouth: 'small', eye: 'dot', tail: 'none', chestnut: '#a8673a', head: [76, 62] },
+  shisa:     { fur: '#f8d27e', line: '#6e4a25', ear: 'tiny', earIn: '#f0a868', mouth: 'open', eye: 'std', tail: 'puff', mane: '#e8973a', head: [78, 60] },
+  kongi:     { fur: '#c6e89a', line: '#33491f', ear: 'small', earIn: '#f4d6c6', mouth: 'small', eye: 'dot', tail: 'nub', head: [74, 62] },
+  pago:      { fur: '#9b7b5e', line: '#3d2c20', face: '#e9d6bf', ear: 'tiny', earIn: '#c9a587', mouth: 'small', eye: 'dot', tail: 'nub', nose: true, head: [76, 60] },
+  rakko:     { fur: '#a99a8b', line: '#43362f', face: '#f2ebe0', ear: 'tiny', earIn: '#cdb3a3', mouth: 'cat', eye: 'std', tail: 'flat', nose: true },
+};
+
+// ---------- 그리기 도우미 ----------
+let ctx;
+const ell = (x, y, rx, ry, r = 0) => { const p = new Path2D(); p.ellipse(x, y, rx, ry, r, 0, Math.PI * 2); return p; };
+const fillP = (p, c) => { ctx.fillStyle = c; ctx.fill(p); };
+const strokeP = (p, c, w = LW) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(p); };
+const outlined = (p, fill, line, w = LW) => { fillP(p, fill); strokeP(p, line, w); };
+function text(s, x, y, size, color) {
+  ctx.fillStyle = color; ctx.font = `bold ${size}px "Segoe UI Symbol","Malgun Gothic",sans-serif`; ctx.textAlign = 'center'; ctx.fillText(s, x, y);
+}
+const rad = d => d * Math.PI / 180;
+const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+// 입체감 — 왼쪽 위 하이라이트, 아래·가장자리로 갈수록 외곽선 색 그림자 (부품 모양으로 잘라서)
+function shade(path, cx, cy, rx, ry, line, k = 1) {
+  ctx.save(); ctx.clip(path);
+  const r = Math.max(rx, ry) * 1.15;
+  const g = ctx.createRadialGradient(cx - rx * 0.28, cy - ry * 0.42, r * 0.05, cx, cy, r);
+  g.addColorStop(0, 'rgba(255,255,255,.42)'); g.addColorStop(0.38, 'rgba(255,255,255,0)');
+  g.addColorStop(0.7, rgba(line, 0)); g.addColorStop(1, rgba(line, 0.2 * k));
+  ctx.fillStyle = g; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  ctx.restore();
+}
+
+// ---------- 캐릭터 한 명 ----------
+function drawChar(sp, P) {
+  const S = SPECIES[sp], L = S.line;
+  P = Object.assign({ view: 'front', fx: 0, aL: 30, aR: 30, legL: [0, 0], legR: [0, 0], bob: 0, headDy: 0, eyes: 'dot', eyeDy: 0 }, P);
+  const back = P.view === 'back';
+  const dy = (P.sit ? 18 : 0) + P.bob;
+  const [HRX, HRY] = S.head || [84, 62];
+  const sx = back ? 0 : P.fx * 18;                 // 얼굴이 돌아간 정도
+  const hx = sx * 0.3, hy = -140 + dy + P.headDy;  // 머리 가운데
+  const by = -44 + dy;                             // 몸 가운데
+  const sh = [[-40, -62 + dy], [40, -62 + dy]];    // 어깨
+  const handOf = (side, len) => { const a = rad(side ? P.aR : P.aL), s = side ? 1 : -1; return [sh[side][0] + Math.sin(a) * len * s, sh[side][1] + Math.cos(a) * len]; };
+
+  // --- 실루엣 부품 (외곽선을 한꺼번에 그려 이음매가 없게) ---
+  const parts = [];   // [path, fill]
+  if (!back && S.tail === 'fluffy') parts.push([ell(46, by - 20, 20, 38, -0.4), S.fur]);
+  const earParts = [];
+  const e = S.ear;
+  if (e === 'round') for (const s of [-1, 1]) earParts.push([ell(hx + s * 40, hy - 50, 15, 14), S.fur, ell(hx + s * 40, hy - 50, 7, 6.5)]);
+  if (e === 'small') for (const s of [-1, 1]) earParts.push([ell(hx + s * 46, hy - 44, 13, 13), S.fur, ell(hx + s * 46, hy - 44, 6, 6)]);
+  if (e === 'tiny') for (const s of [-1, 1]) earParts.push([ell(hx + s * 62, hy - 30, 10, 9), S.fur, ell(hx + s * 62, hy - 30, 5, 4)]);
+  if (e === 'cat') for (const s of [-1, 1]) {
+    const p = new Path2D(); p.moveTo(hx + s * 26, hy - 54); p.quadraticCurveTo(hx + s * 48, hy - 84, hx + s * 58, hy - 80);
+    p.quadraticCurveTo(hx + s * 68, hy - 60, hx + s * 70, hy - 36); p.closePath();
+    const q = new Path2D(); q.moveTo(hx + s * 40, hy - 56); q.quadraticCurveTo(hx + s * 52, hy - 72, hx + s * 57, hy - 70); q.quadraticCurveTo(hx + s * 62, hy - 58, hx + s * 63, hy - 46); q.closePath();
+    earParts.push([p, S.pat, q]);
+  }
+  if (e === 'bunny') for (const s of [-1, 1]) earParts.push([ell(hx + s * 22, hy - 74, 13, 38, s * 0.1), S.fur, null]);
+  // 시사: 머리 둘레 곱슬 갈기
+  if (S.mane) {
+    for (let k = 0; k < 13; k++) {
+      const a = Math.PI * (0.92 + k * 1.16 / 12);         // 왼쪽 아래 → 위 → 오른쪽 아래
+      parts.push([ell(hx + Math.cos(a) * (HRX + 4), hy + Math.sin(a) * (HRY + 4), 17, 16), S.mane]);
+    }
+  }
+  parts.push(...earParts.map(([p, f]) => [p, f]));
+  if (!P.sit) {
+    parts.push([ell(-20 + P.legL[0], -8 - P.legL[1], 13, 8.5), S.fur]);
+    parts.push([ell(20 + P.legR[0], -8 - P.legR[1], 13, 8.5), S.fur]);
+  }
+  parts.push([ell(0, by, 48, 38), S.fur]);
+  let headP = ell(hx, hy, HRX, HRY);
+  if (S.chestnut) {
+    headP = new Path2D();
+    headP.moveTo(hx, hy - HRY - 22);
+    headP.bezierCurveTo(hx + 30, hy - HRY - 10, hx + HRX + 4, hy - 30, hx + HRX, hy + 4);
+    headP.bezierCurveTo(hx + HRX - 4, hy + HRY, hx - HRX + 4, hy + HRY, hx - HRX, hy + 4);
+    headP.bezierCurveTo(hx - HRX - 4, hy - 30, hx - 30, hy - HRY - 10, hx, hy - HRY - 22);
+    headP.closePath();
+  }
+  parts.push([headP, S.fur]);
+
+  const tail = () => {
+    const ty = by + 8;
+    if (S.tail === 'nub') outlined(ell(0, ty, 9, 8), S.fur, L);
+    if (S.tail === 'puff') outlined(ell(0, ty, 11, 10), S.fur, L);
+    if (S.tail === 'flat') outlined(ell(0, ty + 16, 12, 20), S.fur, L);
+    if (S.tail === 'cat') { const p = new Path2D(); p.moveTo(4, ty + 4); p.bezierCurveTo(34, ty, 40, ty - 26, 28, ty - 42); strokeP(p, L, 13); strokeP(p, S.pat, 7.5); }
+    if (S.tail === 'fluffy') outlined(ell(2, by - 18, 20, 36), S.fur, L);
+  };
+  const arms = () => {
+    for (const side of [0, 1]) {
+      const a = rad(side ? P.aR : P.aL), s = side ? 1 : -1;
+      const len = P.longArms?.[side] ? 32 : 22;
+      const [x0, y0] = sh[side];
+      const cx = x0 + Math.sin(a) * len * 0.5 * s, cy = y0 + Math.cos(a) * len * 0.5;
+      const ap = ell(cx, cy, 10, len * 0.62, -a * s); outlined(ap, S.fur, L); shade(ap, cx, cy, 10, len * 0.62, L, 0.7);
+    }
+  };
+  const sitLegs = () => { if (P.sit === 'front') for (const s of [-1, 1]) outlined(ell(s * 22, -6, 14, 10), S.fur, L); };
+
+  // 실루엣: 외곽선 두껍게 먼저 → 채우기
+  for (const [p] of parts) strokeP(p, L, LW * 2);
+  for (const [p, f] of parts) fillP(p, f);
+  // 머리 무늬 · 얼굴색
+  if (S.chestnut) {
+    ctx.save(); ctx.clip(headP);
+    const c = new Path2D();
+    if (back) c.rect(-140, hy - 140, 280, 140 + 30);
+    else { c.moveTo(-140, hy - 14); c.bezierCurveTo(hx - 40, hy - 2, hx + 40, hy - 2, 140, hy - 14); c.lineTo(140, hy - 140); c.lineTo(-140, hy - 140); c.closePath(); }
+    fillP(c, S.chestnut);
+    // 껍질 윤기
+    fillP(ell(hx - 26, hy - 44, 12, 6, -0.4), 'rgba(255,255,255,.35)');
+    ctx.restore();
+    if (!back) { const e = new Path2D(); e.moveTo(hx - HRX + 6, hy - 12); e.bezierCurveTo(hx - 40, hy, hx + 40, hy, hx + HRX - 6, hy - 12); strokeP(e, L, 2.4); }
+  }
+  if (S.pat || S.face) {
+    ctx.save(); ctx.clip(headP);
+    if (S.pat) {
+      const p = new Path2D();
+      if (back) p.rect(-120, hy - 120, 240, 120 + 4);
+      else {
+        const c = hx + sx * 0.7;
+        p.moveTo(-120, hy + 2); p.lineTo(c - 40, hy - 8);
+        p.quadraticCurveTo(c - 18, hy - 22, c - 7, hy - 54); p.quadraticCurveTo(c, hy - 60, c + 7, hy - 54);
+        p.quadraticCurveTo(c + 18, hy - 22, c + 40, hy - 8); p.lineTo(120, hy + 2); p.lineTo(120, hy - 120); p.lineTo(-120, hy - 120); p.closePath();
+      }
+      fillP(p, S.pat);
+      // 무늬 경계선
+      if (!back) { ctx.save(); ctx.clip(p); ctx.restore(); }
+    }
+    if (S.face && !back) fillP(ell(hx + sx * 0.8, hy + 18, 52, 34), S.face);
+    ctx.restore();
+  }
+  shade(ell(0, by, 48, 38), 0, by + 4, 48, 38, L);
+  shade(headP, hx, hy, HRX, HRY + (S.chestnut ? 10 : 0), L, 0.9);
+  if (!back) for (const [, , inner] of earParts) if (inner) fillP(inner, S.earIn || S.fur);
+
+  const face = () => {
+    const c = hx + sx, spread = 31 * (1 - 0.2 * Math.abs(P.fx));
+    const ey = hy + 14 + P.eyeDy + (P.eyes === 'down' ? 5 : 0) + (P.eyes === 'up' ? -4 : 0);
+    const INK = '#231a18';
+    for (const s of [-1, 1]) {
+      const x = c + s * spread;
+      if (P.eyes === 'happy') { const p = new Path2D(); p.moveTo(x - 6.5, ey + 3); p.quadraticCurveTo(x, ey - 6, x + 6.5, ey + 3); strokeP(p, INK, 3.2); }
+      else if (P.eyes === 'closed') { const p = new Path2D(); p.moveTo(x - 6.5, ey - 1); p.quadraticCurveTo(x, ey + 5, x + 6.5, ey - 1); strokeP(p, INK, 3); }
+      else if (S.eye === 'dot') { fillP(ell(x, ey, 4.3, P.eyes === 'down' ? 3.4 : 5.3), INK); if (P.eyes !== 'down') fillP(ell(x - 1.2, ey - 1.8, 1.4, 1.5), '#fff'); }
+      else {
+        const k = S.eye === 'big' ? 1.5 : 1.1;
+        const rx = 6.4 * k, ry = (P.eyes === 'down' ? 6 : 8.8) * k;
+        fillP(ell(x, ey, rx, ry), INK);
+        fillP(ell(x - rx * 0.25, ey - ry * 0.36, 2.9 * k, 3 * k), '#fff');
+        if (k > 1) fillP(ell(x + rx * 0.35, ey + ry * 0.38, 1.3 * k, 1.3 * k), '#fff');
+      }
+    }
+    // 볼터치 + 빗금
+    const bly = ey + 13;
+    for (const s of [-1, 1]) {
+      const x = c + s * (spread + 17);
+      fillP(ell(x, bly, 13, 6.8), 'rgba(250,165,175,.8)');
+      for (let i = -1; i <= 1; i++) { const p = new Path2D(); p.moveTo(x + i * 5 - 1.6, bly + 2.6); p.lineTo(x + i * 5 + 1.6, bly - 2.6); strokeP(p, 'rgba(229,120,135,.9)', 1.4); }
+    }
+    const my = ey + 11;
+    if (S.nose) { fillP(ell(c, my - 3, 4.5, 3), INK); for (const s of [-1, 1]) for (const d of [-3, 3]) fillP(ell(c + s * 22, my + d, 1.3, 1.3), INK); }
+    const m = P.mouth || S.mouth;
+    const p = new Path2D();
+    if (m === 'small') { const q = ell(c, my + 1, 3.6, 2.8); outlined(q, '#e88a8a', L, 1.8); }
+    else if (m === 'cat') { p.moveTo(c - 7, my); p.quadraticCurveTo(c - 3.5, my + 5, c, my + 1); p.quadraticCurveTo(c + 3.5, my + 5, c + 7, my); strokeP(p, L, 2.2); }
+    else if (m === 'flat') { p.moveTo(c - 3.5, my + 1); p.lineTo(c + 3.5, my + 1); strokeP(p, L, 2.2); }
+    else if (m === 'usagi') { p.moveTo(c - 10, my - 1); p.lineTo(c + 10, my - 1); p.quadraticCurveTo(c + 9, my + 14, c, my + 15); p.quadraticCurveTo(c - 9, my + 14, c - 10, my - 1); p.closePath(); outlined(p, '#c95b63', L, 2.2); fillP(ell(c, my + 10, 5, 3.4), '#ef9aa0'); }
+    else if (m === 'open') { const q = new Path2D(); q.moveTo(c - 6, my - 1); q.lineTo(c + 6, my - 1); q.quadraticCurveTo(c + 5, my + 9, c, my + 9); q.quadraticCurveTo(c - 5, my + 9, c - 6, my - 1); q.closePath(); outlined(q, '#d4646c', L, 2); }
+    else if (m === 'yawn') outlined(ell(c, my + 4, 6, 8), '#c4505a', L, 2);
+    else if (m === 'o') strokeP(ell(c, my + 1, 3, 3), L, 2);
+  };
+
+  const prop = (layer) => {
+    const pr = P.prop; if (!pr || back) return;
+    if (layer === 'mid' && (pr === 'paper' || pr === 'paperL')) {
+      const ox = pr === 'paperL' ? -16 : 0;
+      ctx.save(); ctx.translate(ox, by - 2); ctx.rotate(pr === 'paperL' ? -0.12 : -0.04);
+      const p = new Path2D(); p.roundRect(-24, -28, 48, 56, 4); outlined(p, '#fff', L, 2.4);
+      for (let i = 0; i < 4; i++) { const q = new Path2D(); q.moveTo(-15, -15 + i * 10); q.lineTo(i === 3 ? 3 : 15, -15 + i * 10); strokeP(q, '#bdb5ad', 2); }
+      ctx.restore();
+    }
+    if (layer !== 'front') return;
+    if (pr === 'paperUp') {
+      const p = new Path2D(); p.roundRect(-28, hy - 108, 56, 38, 4); outlined(p, '#fff', L, 2.4);
+      for (let i = 0; i < 2; i++) { const q = new Path2D(); q.moveTo(-17, hy - 96 + i * 11); q.lineTo(17, hy - 96 + i * 11); strokeP(q, '#bdb5ad', 2); }
+    }
+    if (pr === 'mug' || pr === 'sip') {
+      const [x, y] = pr === 'sip' ? [hx + sx + 16, hy + 36] : handOf(1, 26);
+      const h = new Path2D(); h.arc(x + 10, y + 2, 5.5, -Math.PI / 2, Math.PI / 2); strokeP(h, L, 3.6);
+      const b = new Path2D(); b.roundRect(x - 9, y - 9, 18, 20, 4); outlined(b, '#fff', L, 2.4);
+      fillP(ell(x, y - 7, 7, 2.2), '#8a5a3c');
+    }
+    if (pr === 'phone') {
+      const y = by - 10, x = sx * 0.3;
+      const b = new Path2D(); b.roundRect(x - 10, y - 15, 20, 30, 4); outlined(b, '#3b3d4a', L, 2.2);
+      const q = new Path2D(); q.roundRect(x - 7, y - 12, 14, 22, 2); fillP(q, '#a9d8f5');
+    }
+    if (pr === 'phoneEar') { const b = new Path2D(); b.roundRect(hx + HRX - 18, hy - 6, 15, 28, 4); outlined(b, '#3b3d4a', L, 2.2); }
+  };
+  const extra = () => {
+    const x = P.extra; if (!x) return;
+    if (x === '?') text('?', hx + HRX, hy - 44, 28, '#8a7f78');
+    if (x === 'lol') text('♪', hx - HRX, hy - 38, 24, '#e2788a');
+    if (x === 'lines') for (const s of [-1, 1]) { const p = new Path2D(); p.moveTo(hx + s * (HRX + 8), hy - 26); p.lineTo(hx + s * (HRX + 18), hy - 38); p.moveTo(hx + s * (HRX + 12), hy - 8); p.lineTo(hx + s * (HRX + 24), hy - 12); strokeP(p, '#8a7f78', 2.4); }
+    if (x === 'spark') { text('✦', hx - HRX - 4, hy - 56, 22, '#f2b84b'); text('✦', hx + HRX + 6, hy - 70, 16, '#f2b84b'); }
+  };
+
+  if (back) {
+    tail();
+    arms();
+    extra();
+  } else {
+    sitLegs(); prop('mid');
+    if (!P.armsFront) arms();
+    face();
+    if (P.armsFront) arms();
+    prop('front'); extra();
+  }
+}
+
+// ---------- 자세 표 — 칸 번호는 사무실 엔진의 POSES 와 맞춘다 ----------
+const F = -0.45;
+const walkF = n => { const p = n / 8 * Math.PI * 2, c = Math.cos(p), s = Math.sin(p);
+  return { legL: [-c * 8, Math.max(0, s) * 10], legR: [c * 8, Math.max(0, -s) * 10], bob: -Math.abs(s) * 4, aL: 14 + c * 30, aR: 14 - c * 30 }; };
+const SHEETS = {
+  '': [{ fx: F }, { fx: F, aL: 24, aR: 6 }, {}, { view: 'back', sit: 'back', aL: 40, aR: 40 }, { sit: 'front', aL: -20, aR: -20 },
+       { prop: 'mug', aR: -40 }, { fx: F, eyes: 'happy' }, { fx: -F }],
+  '2': [{}, { fx: 0.5, aR: 95, mouth: 'open' }, { eyes: 'happy', mouth: 'open', aL: -35, aR: -35, extra: 'lines' },
+        { prop: 'sip', eyes: 'closed', aR: -150, longArms: [0, 1], armsFront: true }, { aR: 150, longArms: [0, 1], armsFront: true, mouth: 'open', eyes: 'happy' },
+        { aR: -150, longArms: [0, 1], armsFront: true, eyes: 'up', mouth: 'flat', extra: '?' }, { prop: 'phoneEar', aR: 150, longArms: [0, 1], armsFront: true, mouth: 'open' },
+        { aL: 170, aR: 170, longArms: [1, 1], armsFront: true, eyes: 'closed', mouth: 'yawn', bob: -4 }],
+  '3': [{}, { fx: F }, { fx: -F }, { view: 'back' }, { view: 'back', aL: 24 }, { view: 'back', aL: 165, aR: 165, longArms: [1, 1], bob: -6 },
+        { view: 'back', aR: 160, longArms: [0, 1] }, { sit: 'front', aR: 85, mouth: 'open', fx: 0.25 }],
+  'mini': [{ prop: 'paper', aL: -45, aR: -45 }, { prop: 'paper', aL: -45, aR: -45, eyes: 'happy' }, { prop: 'paper', aL: -45, aR: -45, mouth: 'open' },
+           { prop: 'paperL', aL: -35, aR: 150, longArms: [0, 1], armsFront: true, eyes: 'happy', mouth: 'open' },
+           { prop: 'paperUp', aL: 170, aR: 170, longArms: [1, 1], armsFront: true, legL: [-4, 8], legR: [4, 8], bob: -10, mouth: 'open', extra: 'spark' },
+           { fx: 0.7, prop: 'paper', aL: -45, aR: -45 }, { headDy: 10, eyes: 'closed', prop: 'paper', aL: -45, aR: -45, bob: 3 }, { view: 'back' }],
+  'phone': [{}, { prop: 'phone', aL: -50, aR: -50, eyes: 'down' }, { prop: 'phone', aL: -56, aR: -42, eyes: 'down', mouth: 'flat' },
+            { prop: 'phone', aL: -50, aR: -50, eyes: 'happy', mouth: 'open', extra: 'lol' },
+            { sit: 'front', prop: 'phone', aL: -50, aR: -50, eyes: 'down' }, { sit: 'front', prop: 'phone', aL: -56, aR: -42, eyes: 'down', mouth: 'flat' },
+            { view: 'back', sit: 'back', aL: 30, aR: 30 }, { sit: 'front', prop: 'phone', aL: -50, aR: -50, eyes: 'happy', mouth: 'open', extra: 'lol' }],
+  'walk': [
+    ...Array.from({ length: 8 }, (_, n) => ({ fx: F, ...walkF(n) })),
+    ...Array.from({ length: 8 }, (_, n) => ({ view: 'back', ...walkF(n) })),
+    { fx: F, prop: 'paper', ...walkF(2), aL: -45, aR: -45 }, { fx: F, prop: 'paper', ...walkF(6), aL: -45, aR: -45 },
+    { view: 'back', ...walkF(2) }, { view: 'back', ...walkF(6) },
+  ],
+};
+
+// ---------- 시트 만들기 ----------
+function topOf(c, i) {
+  const d = c.getContext('2d').getImageData(i * CW, 0, CW, CH).data;
+  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) if (d[(y * CW + x) * 4 + 3] > 40) return y;
+  return FY;
+}
+const out = { sheets: {}, heights: {} };
+let STAND = null;
+for (const sp of Object.keys(SPECIES)) {
+  for (const [tail, poses] of Object.entries(SHEETS)) {
+    const name = sp + tail;
+    const main = document.createElement('canvas'); main.width = CW * poses.length; main.height = CH;
+    ctx = main.getContext('2d');
+    poses.forEach((P, i) => {
+      ctx.save(); ctx.beginPath(); ctx.rect(i * CW, 0, CW, CH); ctx.clip(); ctx.translate(i * CW + CX, FY);
+      drawChar(sp, P); ctx.restore();
+    });
+    if (STAND == null) STAND = FY - topOf(main, 0);
+    out.heights[name] = poses.map((_, i) => +((FY - topOf(main, i)) / STAND).toFixed(3));
+    out.sheets[name] = main.toDataURL('image/webp', 0.94);
+  }
+}
+out.stand = STAND;
+out.species = Object.keys(SPECIES);
+document.getElementById('out').textContent = JSON.stringify(out);
+</script>
+</body></html>

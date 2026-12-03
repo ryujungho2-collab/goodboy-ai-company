@@ -1,0 +1,23 @@
+# Runtime state, local settings, attachments and research documents.
+/company/*
+!/company/config.example.json
+!/company/projects.example.json
+
+# Local work areas and browser profiles used to generate sprites.
+/workspace/
+/tools/sprites/.chrome/
+
+# Dependencies, logs and local credentials.
+node_modules/
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+/.aws/
+/.codex/
+
+# OS metadata.
+.DS_Store
+Thumbs.db
+Desktop.ini

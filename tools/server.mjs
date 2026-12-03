@@ -1,0 +1,436 @@
+#!/usr/bin/env node
+// Good Boy 사무실 서버 (외부 패키지 없음) — http://localhost:4321
+// 사무실 화면(office/)을 내주고, 회사 상태를 사무실 엔진 형식(/api/office)으로 바꿔 준다.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT, ROSTER, nameOf, getTasks, getAgents, getEvents, getConfig, getReports, addTask, updateTask, updateReport,
+         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf } from './lib.mjs';
+import { cachedInfo, discover, pickFolder, openFolder } from './projects.mjs';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { tree, search, preview, saveAttachment, attachmentPath, IMG } from './files.mjs';
+import { allLimits, engineKey, leftOf } from './limits.mjs';
+
+const PORT = Number(process.env.PORT || getConfig().port || 4321);
+const WEB = path.join(ROOT, 'office');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const send = (res, code, body, type = 'application/json; charset=utf-8') => {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+};
+const cut = (s, n) => { const a = Array.from(String(s || '').replace(/\s+/g, ' ').trim()); return a.length > n ? a.slice(0, n).join('') + '…' : a.join(''); };
+
+// 활동 로그 한 줄 → 엔진의 Act {k, a}
+function actOf(e) {
+  if (e.type === 'cmd') return { k: 'bash', a: cut(e.text, 44) };
+  if (e.type === 'file') return { k: /^add|^create/.test(e.text) ? 'write' : 'edit', a: cut(path.basename(e.text.split(' ').pop() || ''), 40) };
+  if (e.type === 'tool') return { k: e.k || 'tool', a: cut(e.a ?? e.text, 40) };
+  if (e.type === 'say' && e.to && e.to !== 'all') return { k: 'text', a: cut(`@${nameOf(e.to)} ${e.text}`, 60) };
+  return { k: 'text', a: cut(e.text, 60) };
+}
+
+function officeSnapshot() {
+  const agents = getAgents(), events = getEvents(400), reports = getReports(), limits = allLimits();
+  const people = Object.values(agents).map((a) => {
+    const mine = events.filter((e) => e.agent === a.id);
+    const pending = reports.filter((r) => r.from === a.id && r.status === 'submitted');
+    const busy = ['working', 'thinking', 'reviewing'].includes(a.status);
+    const meeting = a.status === 'meeting';
+    const status = meeting ? 'meeting' : pending.length ? 'decision' : busy ? 'working' : 'rest';   // 회의 중이면 회의가 먼저
+    const fresh = a.updatedAt && Date.now() - new Date(a.updatedAt) < 10 * 60 * 1000;
+    const last = mine.at(-1);
+    return {
+      id: a.id, name: a.name, path: a.role, species: a.species, color: a.color, status,
+      pending: pending.length, ask: pending.length ? cut(`📄 보고서: ${pending.at(-1).title}`, 80) : '',
+      sessions: 1, source: 'hook', commits: null, kid: false, home: ROSTER[a.id].home || null,
+      subs: [], subCount: 0,
+      doing: (busy || meeting) && a.message && fresh ? { k: 'text', a: cut(a.message, meeting ? 90 : 60) } : busy && last ? actOf(last) : null,
+      log: mine.slice(-8).map((e) => ({ at: e.ts, ...actOf(e) })),
+      role: a.role, engine: a.engine,
+      limit: engineKey(a.engine) === 'local' ? null : { engine: engineKey(a.engine), left: leftOf(limits[engineKey(a.engine)]),
+               five: limits[engineKey(a.engine)]?.fiveHour?.left ?? null, week: limits[engineKey(a.engine)]?.weekly?.left ?? null,
+               day: limits[engineKey(a.engine)]?.daily?.left ?? null },
+    };
+  });
+  return { version: 1, now: new Date().toISOString(), hooks: true, demo: false, people };
+}
+
+// git — 서버가 멈추지 않게 비동기로
+const gitA = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 30000, windowsHide: true, maxBuffer: 50e6 }, (e, o) => ok(e ? null : o.toString('utf8'))));
+const gitRun = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 60000, windowsHide: true, maxBuffer: 50e6 },
+  (e, o, er) => ok({ ok: !e, out: String(o || ''), err: String(er || e?.message || '').trim().slice(0, 300) })));
+function startWorker(taskId) { launchWorker([taskId]); }   // 서버를 꺼도 일은 계속된다 (launch.mjs)
+function body(req, max = 1e6) {
+  return new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > max) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(b || '{}')); } catch { ok({}); } }); });
+}
+
+http.createServer(async (req, res) => {
+  // DNS 리바인딩 방어 — 내 컴퓨터 주소로 들어온 요청만 받는다
+  const host = String(req.headers.host || '').replace(/:\d+$/, '');
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) return send(res, 403, { error: 'forbidden host' });
+  const url = new URL(req.url, 'http://x');
+  // 다른 웹사이트가 몰래 일을 시키지 못하게 — POST 는 같은 출처 + JSON 만
+  if (req.method !== 'GET') {
+    const origin = req.headers.origin;
+    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'forbidden origin' });
+    if (!String(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'json only' });
+  }
+  try {
+    if (req.method === 'GET' && url.pathname === '/api/office') return send(res, 200, officeSnapshot());
+    if (req.method === 'GET' && url.pathname === '/api/config') return send(res, 200, { lang: 'ko' });
+    if (req.method === 'GET' && url.pathname === '/api/company') {
+      reapDeadTasks();
+      return send(res, 200, { company: getConfig().companyName, tasks: getTasks(), reports: getReports(), events: getEvents(120),
+        agents: getAgents(), limits: allLimits(), stats: agentStats() });
+    }
+    // ---------- 프로젝트 ----------
+    if (req.method === 'GET' && url.pathname === '/api/projects') {
+      const tasks = getTasks();
+      return send(res, 200, getProjects().map((p) => ({ ...p, info: cachedInfo(p.path),
+        open: tasks.filter((t) => t.project === p.id && t.status !== 'done').length,
+        lastAt: tasks.filter((t) => t.project === p.id).map((t) => t.updatedAt).sort().at(-1) || null })));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/discover') {
+      const mine = new Set(getProjects().map((p) => p.path.toLowerCase()));
+      return send(res, 200, discover().filter((d) => !mine.has(d.path.toLowerCase()) && !d.path.toLowerCase().startsWith(ROOT.toLowerCase())));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/projects') {
+      const { path: dir, name } = await body(req);
+      if (!dir) return send(res, 400, { error: '폴더 경로가 필요해요' });
+      const p = addProject(String(dir).trim().replace(/^"|"$/g, ''), name);
+      logEvent('boss', 'project', `프로젝트 등록: ${p.name}`, {});
+      setAgent('chiikawa', { message: voiceMsg('chiikawa', 'project', { project: p.name }) });
+      return send(res, 200, p);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/pick-folder') return send(res, 200, { path: await pickFolder() });
+    const bm = url.pathname.match(/^\/api\/projects\/([^/]+)\/brief$/);
+    if (req.method === 'POST' && bm) {
+      const p = getProject(decodeURIComponent(bm[1])); if (!p) return send(res, 404, { error: '프로젝트 없음' });
+      const { add = '', remove = '' } = await body(req);
+      if (add) addProjectBrief(p.id, [add], { from: 'boss' });
+      if (remove) removeProjectBrief(p.id, remove);
+      return send(res, 200, { brief: getProject(p.id).brief || [] });
+    }
+    const cm = url.pathname.match(/^\/api\/projects\/([^/]+)\/check$/);
+    if (req.method === 'POST' && cm) {
+      const p = getProject(decodeURIComponent(cm[1])); if (!p) return send(res, 404, { error: '프로젝트 없음' });
+      const { check = '' } = await body(req);
+      return send(res, 200, { check: setProjectCheck(p.id, check) });
+    }
+    let pm = url.pathname.match(/^\/api\/projects\/([^/]+)\/(open|remove)$/);
+    if (req.method === 'POST' && pm) {
+      const p = getProject(decodeURIComponent(pm[1])); if (!p) return send(res, 404, { error: '프로젝트 없음' });
+      if (pm[2] === 'open') openFolder(p.path); else removeProject(p.id);
+      return send(res, 200, { ok: true });
+    }
+    // ---------- 파일 둘러보기 / 검색 / 미리보기 / 첨부 ----------
+    const fm = url.pathname.match(/^\/api\/files\/([^/]+)\/(tree|search|preview|raw)$/);
+    if (req.method === 'GET' && fm) {
+      const pid = decodeURIComponent(fm[1]), rel = url.searchParams.get('path') || '';
+      if (fm[2] === 'tree') return send(res, 200, tree(pid, rel));
+      if (fm[2] === 'search') return send(res, 200, search(pid, url.searchParams.get('q')));
+      const pv = preview(pid, rel);
+      if (fm[2] === 'raw') {
+        if (pv.kind !== 'image') return send(res, 400, { error: '이미지가 아니에요' });
+        return send(res, 200, fs.readFileSync(pv.abs), pv.type);
+      }
+      const { abs, ...rest } = pv;
+      return send(res, 200, rest);
+    }
+    // ---------- 세션: 대화 보기 / 터미널에서 이어서 대화 ----------
+    // 로컬 모델 목록 (Prospero 직원용) — Ollama 등 OpenAI 호환 서버의 /v1/models, 1분 캐시
+    if (req.method === 'GET' && url.pathname === '/api/local-models') {
+      const now = Date.now();
+      if (!globalThis.__lm || now - globalThis.__lm.at > 60000) {
+        const base = getConfig().prosperoUrl || 'http://localhost:11434/v1/';
+        let models = [], error = null;
+        try { const r = await fetch(new URL('models', base.endsWith('/') ? base : base + '/'), { signal: AbortSignal.timeout(3000) }); models = ((await r.json()).data || []).map((m) => m.id); } catch (e) { error = '로컬 모델 서버에 연결하지 못했어요'; }
+        globalThis.__lm = { at: now, models, error };
+      }
+      return send(res, 200, globalThis.__lm);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/session') {
+      const tr = sessionTranscript(url.searchParams.get('task'), url.searchParams.get('agent'));
+      return tr ? send(res, 200, tr) : send(res, 404, { error: '세션 기록이 없어요' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/session/open') {
+      const { task: tid, agent, fork = false } = await body(req);
+      const tr = ROSTER[agent] && sessionTranscript(tid, agent);
+      if (!tr) return send(res, 404, { error: '세션 기록이 없어요' });
+      if (!tr.canResume) return send(res, 400, { error: 'Gemini 세션은 이어서 열 수 없어요 (대화 보기만 돼요)' });
+      if (fork && tr.engine === 'codex') return send(res, 400, { error: 'Codex 세션은 곁대화(포크)를 지원하지 않아요' });
+      if (tr.busy && !fork) return send(res, 409, { error: `${nameOf(agent)}이(가) 지금 이 세션으로 일하는 중이에요. 같은 세션을 동시에 열면 꼬여요 — 끝나면 열어 주세요` });
+      if (!/^[0-9a-f-]{20,64}$/i.test(tr.id)) return send(res, 400, { error: '세션 ID 가 이상해요' });
+      const codexBin = getConfig().codexBin;
+      const pbin = getConfig().prosperoBin || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'prospero', 'Prospero.exe');
+      // 곁대화(side chat) = 세션을 포크해서 따로 대화 — 일하는 중에도 원래 세션을 건드리지 않는다 (Prospero 의 side chat 에서 가져온 생각)
+      const forkNote = '이건 곁대화(포크)야. 지금 원래 세션이 일하는 중일 수 있으니 파일은 절대 고치지 말고, 질문에 대답만 해.';
+      const cli = tr.engine === 'codex' ? `"${codexBin && fs.existsSync(codexBin) ? codexBin : 'codex'}" resume ${tr.id}`
+        : tr.engine === 'prospero' ? `start "" "${pbin}" "${tr.cwd}"`                                   // Prospero 는 자체 창(세션 목록·곁대화 내장)으로 연다
+        : fork ? `claude --resume ${tr.id} --fork-session "${forkNote}"` : `claude --resume ${tr.id}`;
+      const command = `cd /d "${tr.cwd}" && ${cli}`;
+      if (process.platform === 'win32' && process.env.GB_NO_TERMINAL !== '1') {
+        const dir = path.join(DATA, 'sessions'); fs.mkdirSync(dir, { recursive: true });
+        const script = path.join(dir, `open-${tr.id}.cmd`);
+        fs.writeFileSync(script, ['@echo off', 'chcp 65001 >nul', `title Good Boy - ${nameOf(agent)} - ${tr.task}`,
+          `echo [Good Boy] ${nameOf(agent)}의 세션 ${tr.id} 을(를) 이어서 엽니다. 여기서 나눈 대화는 이 세션에 남아요.`,
+          `cd /d "${tr.cwd}"`, cli, 'echo.', 'echo [Good Boy] 세션을 닫았어요. 창을 닫아도 돼요.', 'cmd /k'].join('\r\n'));
+        spawn('cmd.exe', ['/d', '/c', 'start', '""', script], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        logEvent('boss', 'say', `${nameOf(agent)}의 세션(${tr.task})을 터미널에서 열었어요`, { to: agent, task: tr.task });
+        return send(res, 200, { opened: true, command });
+      }
+      return send(res, 200, { opened: false, command });
+    }
+    const nm = url.pathname.match(/^\/api\/agent\/([a-z]+)\/notes\/delete$/);
+    if (req.method === 'POST' && nm) {
+      if (!ROSTER[nm[1]]) return send(res, 404, { error: '직원 없음' });
+      const { at } = await body(req);
+      const notes = (getAgents()[nm[1]]?.notes || []).filter((n) => n.at !== at);
+      setAgent(nm[1], { notes });
+      return send(res, 200, { notes });
+    }
+    const mm = url.pathname.match(/^\/api\/agent\/([a-z]+)\/settings$/);
+    if (req.method === 'POST' && mm) {
+      if (!ROSTER[mm[1]]) return send(res, 404, { error: '직원 없음' });
+      const { model, effort } = await body(req);
+      try { return send(res, 200, setAgentSettings(mm[1], { model, effort })); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/upload') {
+      const { name, data } = await body(req, 60e6);
+      return send(res, 200, saveAttachment(name, data));
+    }
+    const am = url.pathname.match(/^\/attachments\/([^/]+)$/);
+    if (req.method === 'GET' && am) {
+      const abs = attachmentPath(decodeURIComponent(am[1]));
+      return send(res, 200, fs.readFileSync(abs), IMG[path.extname(abs).toLowerCase()] || 'application/octet-stream');
+    }
+    // ---------- 연구팀: 논문 ----------
+    if (req.method === 'GET' && url.pathname === '/api/papers') {
+      return send(res, 200, getPapers().slice().reverse().map(({ notesMd, ...p }) => ({ ...p, hasNotes: !!notesMd })));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/paper') {
+      const { query = '', uploadId = null, uploadName = '', project = null, goal = '', implement = true } = await body(req);
+      if (!String(query).trim() && !uploadId) return send(res, 400, { error: '논문 주소·제목을 적거나 PDF 를 올려 주세요' });
+      if (uploadId) attachmentPath(uploadId);
+      if (project && !getProject(project)) return send(res, 400, { error: '프로젝트가 없어요' });
+      const p = addPaper({ query: String(query).trim(), uploadId, uploadName, project, goal: String(goal).trim(), implement: !!implement && !!project && !!String(goal).trim() });
+      const t = addTask({ title: `논문: ${cut(p.query || uploadName || 'PDF', 50)}`, desc: p.goal || `논문을 읽고 정리: ${p.query || uploadName}`, to: 'kurimanju', from: 'boss', project });
+      updateTask(t.id, { kind: 'paper', paper: p.id, noPlan: true });
+      updatePaper(p.id, { task: t.id });
+      logEvent('boss', 'request', `사장님 연구 의뢰 ${t.id} [${p.id}]: ${cut(p.query || uploadName, 60)}${p.implement ? ' → 구현까지' : ''}`, { task: t.id, to: 'kurimanju' });
+      setAgent('kurimanju', { message: voiceMsg('kurimanju', 'request') });
+      setAgent('momonga', { message: '논문 찾기는 모몽가한테 맡겨!' });
+      startWorker(t.id);
+      return send(res, 200, p);
+    }
+    const ppm = url.pathname.match(/^\/api\/paper\/(P-\d+)(\/ask|\/pdf|\/implement)?$/);
+    if (ppm) {
+      const p = getPaper(ppm[1]); if (!p) return send(res, 404, { error: '논문이 없어요' });
+      if (req.method === 'GET' && ppm[2] === '/pdf') {
+        const f = path.join(PAPERS_DIR, p.id, 'paper.pdf'); if (!fs.existsSync(f)) return send(res, 404, { error: 'PDF 없음' });
+        return send(res, 200, fs.readFileSync(f), 'application/pdf');
+      }
+      if (req.method === 'GET' && !ppm[2]) return send(res, 200, p);
+      if (req.method === 'POST' && ppm[2] === '/ask') {
+        const { question = '' } = await body(req);
+        if (!String(question).trim()) return send(res, 400, { error: '질문을 적어 주세요' });
+        if (!p.notes && !p.pdf) return send(res, 400, { error: '아직 논문을 찾는 중이에요' });
+        const r = updatePaper(p.id, { thread: [...(p.thread || []), { from: 'boss', text: String(question).trim(), at: new Date().toISOString() }] });
+        logEvent('boss', 'say', `${p.id} 질문: ${cut(question, 120)}`, { to: 'kurimanju' });
+        launchWorker([p.task, '--as', 'kurimanju', '--paper-ask', p.id], `${p.id}.ask.log`);
+        return send(res, 200, r);
+      }
+      if (req.method === 'POST' && ppm[2] === '/implement') {
+        const { project = p.project, goal = p.goal } = await body(req);
+        if (!project || !getProject(project)) return send(res, 400, { error: '구현할 프로젝트를 골라 주세요' });
+        if (!String(goal || '').trim()) return send(res, 400, { error: '무엇을 구현할지 적어 주세요' });
+        updatePaper(p.id, { project, goal: String(goal).trim(), implement: true });
+        const t = addTask({ title: `논문 구현: ${cut(p.title || p.query, 46)}`, desc: String(goal).trim(), to: 'kurimanju', from: 'boss', project });
+        updateTask(t.id, { kind: 'paper', paper: p.id, noPlan: true });
+        logEvent('boss', 'request', `사장님 논문 구현 의뢰 ${t.id} [${p.id}]`, { task: t.id, to: 'kurimanju' });
+        startWorker(t.id);
+        return send(res, 200, { ok: true, task: t.id });
+      }
+    }
+    // ---------- 지시 / 실행 ----------
+    if (req.method === 'POST' && url.pathname === '/api/request') {
+      const { text, project = null, to = 'chiikawa', run = true, images = [], refs = [], model = '', effort = '', meeting = null } = await body(req);
+      const imgs = (Array.isArray(images) ? images : []).slice(0, 10).map((i) => { attachmentPath(i); return i; });
+      const rfs = (Array.isArray(refs) ? refs : []).slice(0, 30).map((r) => String(r).replace(/\\/g, '/'));
+      if (!String(text || '').trim()) return send(res, 400, { error: '내용을 입력하세요' });
+      if (!ROSTER[to]) return send(res, 400, { error: '담당 직원이 없어요' });
+      if (project && !getProject(project)) return send(res, 400, { error: '프로젝트가 없어요' });
+      if (model && !MODEL_RE.test(model)) return send(res, 400, { error: '모델 이름에는 영문·숫자·. _ - : / [ ] 만 쓸 수 있어요' });
+      if (effort && !validEffort(to, effort)) return send(res, 400, { error: EFFORTS[engineOf(to)].length ? `추론 정도는 ${EFFORTS[engineOf(to)].join(', ')} 중 하나예요` : '이 직원의 엔진은 추론 강도를 고를 수 없어요' });
+      const v = String(text).trim();
+      const t = addTask({ title: cut(v.split('\n')[0], 60), desc: v, to, from: 'boss', project });
+      updateTask(t.id, { noPlan: to !== 'chiikawa' || undefined, images: imgs, refs: rfs, model: model || undefined, effort: effort || undefined, meeting: typeof meeting === 'boolean' ? meeting : undefined });
+      const pn = project ? ` [${getProject(project).name}]` : '';
+      logEvent('boss', 'request', `사장님 지시 ${t.id}${pn}: ${t.title}`, { task: t.id, to });
+      setAgent(to, { message: voiceMsg(to, 'request') });
+      if (run) startWorker(t.id);
+      return send(res, 200, t);
+    }
+    // 업무 취소 — 진행 중이면 작업 프로세스(와 그 아래 CLI)를 끄고, 하위 업무도 함께 멈춘다. 바뀐 파일은 되돌리지 않는다.
+    pm = url.pathname.match(/^\/api\/task\/(T-\d+)\/cancel$/);
+    if (req.method === 'POST' && pm) {
+      const all = getTasks(), root = all.find((x) => x.id === pm[1]);
+      if (!root) return send(res, 404, { error: '업무 없음' });
+      const tree = [root]; for (let i = 0; i < tree.length; i++) tree.push(...all.filter((x) => x.parent === tree[i].id && !tree.includes(x)));
+      const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+      const kill = (pid) => { if (!pid || !alive(pid)) return; try { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(pid, 'SIGTERM'); } catch {} };
+      const stopped = [];
+      for (const t of tree) {
+        const open = ['todo', 'doing', 'blocked', 'waiting'].includes(t.status);
+        // 분배를 마친 팀장 업무도 리뷰 대기 중이면 프로세스가 살아 있다 → 끈다
+        if (['doing', 'waiting'].includes(t.status) || (t === root && t.workerPid)) { kill(t.workerPid); kill(t.pid); }
+        if (!open) continue;
+        updateTask(t.id, { status: 'canceled', pid: null, canceledAt: new Date().toISOString(), note: `사장님이 취소했어요${t.status === 'doing' ? ' (진행 중 중단 — 그때까지 바뀐 파일은 그대로 남아요)' : ''}` });
+        const a = getAgents()[t.assignee];
+        if (a?.task === t.id || t.status === 'doing') setAgent(t.assignee, { status: 'idle', task: null, message: '앗, 취소됐어요… 다음 일 기다릴게요!' });
+        stopped.push(t.id);
+      }
+      if (!stopped.length) return send(res, 400, { error: '취소할 수 있는 업무가 없어요 (이미 끝났거나 보고 대기 중이에요 — 보고 대기는 반려하세요)' });
+      logEvent('boss', 'cancel', `사장님이 업무 취소: ${stopped.join(', ')}`, { task: root.id, to: root.assignee });
+      return send(res, 200, { stopped });
+    }
+    // 다른 직원에게 넘기기 — 막힌(한도 소진 등) 업무를 같은 지시로 다른 직원에게
+    pm = url.pathname.match(/^\/api\/task\/(T-\d+)\/reassign$/);
+    if (req.method === 'POST' && pm) {
+      const t = getTasks().find((x) => x.id === pm[1]); if (!t) return send(res, 404, { error: '업무 없음' });
+      const { to } = await body(req);
+      if (!ROSTER[to] || to === t.assignee) return send(res, 400, { error: '넘길 직원을 골라 주세요' });
+      if (['doing', 'waiting', 'done'].includes(t.status)) return send(res, 409, { error: '진행 중이거나 끝난 업무는 넘길 수 없어요' });
+      updateTask(t.id, { assignee: to, status: 'todo', noPlan: true, failure: undefined, model: undefined, effort: undefined, freshSession: true,
+        readOnly: (t.readOnly || ROSTER[t.assignee]?.readOnly) || undefined,
+        desc: `${t.desc || t.title}\n\n(원래 ${nameOf(t.assignee)} 담당이었는데 ${t.failure?.title || '사정'}으로 넘겨받음. 이미 바뀐 파일이 있으면 그 상태에서 이어서 해.)` });
+      logEvent('boss', 'assign', `${t.id} ${nameOf(t.assignee)} → ${nameOf(to)} 로 넘김`, { task: t.id, to });
+      setAgent(to, { message: voiceMsg(to, 'request') });
+      startWorker(t.id);
+      return send(res, 200, { ok: true });
+    }
+    pm = url.pathname.match(/^\/api\/task\/(T-\d+)\/run$/);
+    if (req.method === 'POST' && pm) {
+      const t = getTasks().find((x) => x.id === pm[1]); if (!t) return send(res, 404, { error: '업무 없음' });
+      if (['doing', 'waiting'].includes(t.status)) return send(res, 409, { error: '이미 진행 중이에요' });
+      const { fresh = false } = await body(req);
+      if (fresh) updateTask(t.id, { freshSession: true });
+      startWorker(t.id);
+      return send(res, 200, { ok: true });
+    }
+    // ---------- 보고서: 승인 / 승인하고 커밋 / 반려 / 질문 / 변경 내용 ----------
+    // 승인        = 결과를 받아들이고 업무를 '완료'로. 파일은 이미 바뀌어 있고 git 커밋은 하지 않는다.
+    // 승인+커밋   = 위 + 이 업무에서 바뀐 파일만 골라 git 커밋 (다른 미커밋 변경은 건드리지 않는다).
+    // 반려        = 업무를 '할 일'로 되돌리고 코멘트를 다음 지시에 붙인다. 바뀐 파일은 자동으로 되돌리지 않는다.
+    const m = url.pathname.match(/^\/api\/report\/(R-\d+)(\/ask|\/diff|\/follow|\/feedback|\/clarify)?$/);
+    if (m) {
+      const rep = getReports().find((x) => x.id === m[1]);
+      if (!rep) return send(res, 404, { error: '보고서가 없어요' });
+      const proj = rep.project ? getProject(rep.project) : null;
+      const files = (rep.changes || []).filter((c) => c.kind !== 'reverted').map((c) => c.file);
+      if (req.method === 'GET' && m[2] === '/diff') {
+        if (!proj || !files.length) return send(res, 200, { diff: '', note: '바뀐 파일이 없어요' });
+        let out = await gitA(proj.path, ['diff', '--no-color', '--', ...files.slice(0, 80)]) || '';
+        for (const c of rep.changes.filter((x) => x.kind === 'added').slice(0, 20)) {
+          try { const t = fs.readFileSync(path.join(proj.path, c.file), 'utf8').split('\n'); out += `\n+++ 새 파일: ${c.file}\n${t.slice(0, 300).map((l) => '+' + l).join('\n')}${t.length > 300 ? `\n… (${t.length - 300}줄 더)` : ''}\n`; } catch {}
+        }
+        return send(res, 200, { diff: out.slice(0, 400000), note: '지금 파일 상태 기준이에요 (그 뒤에 또 바뀌었으면 함께 보여요)' });
+      }
+      // 팀장 질문에 답하기 — 답을 붙여 다시 분배하게 한다
+      if (req.method === 'POST' && m[2] === '/clarify') {
+        const { answer = '' } = await body(req);
+        const v = String(answer).trim();
+        if (rep.kind !== 'clarify' || !rep.task) return send(res, 400, { error: '질문 보고서가 아니에요' });
+        if (!v) return send(res, 400, { error: '답을 적어 주세요' });
+        const t = getTasks().find((x) => x.id === rep.task);
+        updateReport(rep.id, { status: 'approved', thread: [...(rep.thread || []), { from: 'boss', text: v, at: new Date().toISOString() }] });
+        updateTask(t.id, { status: 'todo', clarify: [...(t.clarify || []), { q: rep.ask?.q || rep.body, a: v }] });
+        logEvent('boss', 'say', `${rep.id} 답: ${cut(v, 120)}`, { to: 'chiikawa', report: rep.id, task: t.id });
+        setAgent('chiikawa', { message: '알겠어요…! 다시 나눠볼게요…' });
+        startWorker(t.id);
+        return send(res, 200, { ok: true });
+      }
+      // 피드백 — 보고서에 남기고(기록), 원하면 직원이 기억하게(다음 일·보고서에 반영), 원하면 보고서만 다시 쓰게 한다
+      if (req.method === 'POST' && m[2] === '/feedback') {
+        const { text = '', remember = true, rewrite = false } = await body(req);
+        const v = String(text).trim();
+        if (!v && !rewrite) return send(res, 400, { error: '피드백을 적어 주세요' });
+        if (rewrite && (!rep.task || rep.kind === 'minutes')) return send(res, 400, { error: '이 보고서는 다시 쓸 수 없어요' });
+        if (rewrite && rep.rewriting) return send(res, 409, { error: '이미 다시 쓰는 중이에요' });
+        const at = new Date().toISOString();
+        const r = updateReport(rep.id, { feedbacks: [...(rep.feedbacks || []), ...(v ? [{ text: v, at, remember: !!remember }] : [])], ...(rewrite ? { rewriting: true } : {}) });
+        if (v && remember && ROSTER[rep.from]) {
+          const notes = getAgents()[rep.from]?.notes || [];
+          setAgent(rep.from, { notes: [...notes, { text: cut(v, 300), at, report: rep.id }].slice(-12) });
+        }
+        logEvent('boss', 'feedback', `${rep.id} 피드백${rewrite ? ' + 보고서 다시 쓰기' : ''}${v ? `: ${cut(v, 120)}` : ''}`, { report: rep.id, to: rep.from });
+        setAgent(rep.from, { message: rewrite ? '넵… 보고서 다시 쓸게요!' : '피드백 기억할게요!' });
+        if (rewrite) launchWorker([rep.task, '--as', rep.from, '--rewrite', rep.id], `${rep.id}.rewrite.log`);
+        return send(res, 200, r);
+      }
+      // 이어서 시키기 — 보고서를 쓴 직원에게 후속 업무를 만들고, 방금 일한 세션을 넘겨줘서 이어서 하게 한다
+      if (req.method === 'POST' && m[2] === '/follow') {
+        const { text = '', fresh = false } = await body(req);
+        const v = String(text).trim();
+        if (!v) return send(res, 400, { error: '이어서 시킬 일을 적어 주세요' });
+        if (!rep.task || rep.kind === 'minutes' || !ROSTER[rep.from]) return send(res, 400, { error: '이 보고서에서는 이어서 시킬 수 없어요' });
+        const prev = getTasks().find((x) => x.id === rep.task);
+        const head = rep.structured?.headline || rep.title;
+        const t = addTask({ title: cut(v.split('\n')[0], 60), desc: `${v}\n\n(이전 업무 ${rep.task} "${cut(rep.title, 60)}"에 이어서 — 이전 보고: ${cut(head, 160)})`,
+          to: rep.from, from: 'boss', project: rep.project || null, parent: rep.task });
+        const sess = prev?.sessions?.[rep.from];
+        updateTask(t.id, { noPlan: true, followOf: rep.task, followReport: rep.id, model: prev?.model, effort: prev?.effort,
+          sessions: sess && !fresh ? { [rep.from]: sess } : undefined, freshSession: fresh || undefined });
+        logEvent('boss', 'request', `사장님 이어서 지시 ${t.id} (${rep.id} 다음): ${t.title}`, { task: t.id, to: rep.from });
+        setAgent(rep.from, { message: voiceMsg(rep.from, 'request') });
+        startWorker(t.id);
+        return send(res, 200, { ...t, resumed: !!(sess && !fresh) });
+      }
+      if (req.method === 'POST' && m[2] === '/ask') {
+        const { question = '' } = await body(req);
+        if (!String(question).trim()) return send(res, 400, { error: '질문을 적어 주세요' });
+        if (!rep.task) return send(res, 400, { error: '이 보고서에는 연결된 업무가 없어요' });
+        const r = updateReport(rep.id, { thread: [...(rep.thread || []), { from: 'boss', text: String(question).trim(), at: new Date().toISOString() }] });
+        logEvent('boss', 'say', `${rep.id} 질문: ${cut(question, 120)}`, { to: rep.from, report: rep.id });
+        setAgent(rep.from, { message: '앗, 사장님 질문이다!' });
+        launchWorker([rep.task, '--as', rep.from, '--answer', rep.id], `${rep.id}.answer.log`);
+        return send(res, 200, r);
+      }
+      if (req.method === 'POST' && !m[2]) {
+        const { action, comment = '', rerun = false, fresh = false } = await body(req);
+        let commit = null;
+        if (action === 'commit') {
+          if (!proj) return send(res, 400, { error: '프로젝트 보고서가 아니라 커밋할 곳이 없어요' });
+          if (!files.length) return send(res, 400, { error: '이 업무에서 바뀐 파일이 없어요' });
+          const msg = `${rep.task || rep.id}: ${rep.structured?.headline || rep.title}\n\nGood Boy ${nameOf(rep.from)} 보고서 ${rep.id}`;
+          const add = await gitRun(proj.path, ['add', '-A', '--', ...files]);
+          if (!add.ok) return send(res, 400, { error: `git add 실패: ${add.err}` });
+          const c = await gitRun(proj.path, ['commit', '-m', msg, '--', ...files]);
+          if (!c.ok) return send(res, 400, { error: `git commit 실패: ${c.err}` });
+          commit = ((await gitA(proj.path, ['rev-parse', '--short', 'HEAD'])) || '').trim();
+        }
+        const approved = action === 'approve' || action === 'commit';
+        const r = updateReport(rep.id, { status: approved ? 'approved' : 'rejected', comment, ...(commit ? { commit } : {}) });
+        if (r.task) {
+          try {
+            if (approved) updateTask(r.task, { status: 'done', doneAt: new Date().toISOString(), ...(commit ? { commit } : {}) });
+            else { updateTask(r.task, { status: 'todo', feedback: comment || '다시 해줘', freshSession: fresh || undefined }); if (rerun) startWorker(r.task); }
+          } catch {}
+        }
+        logEvent('boss', approved ? 'approve' : 'reject',
+          `${r.id} ${approved ? (commit ? `승인 + 커밋 ${commit}` : '승인') : rerun ? '반려 → 다시 시킴' : '반려'}${comment ? ': ' + comment : ''} (${nameOf(r.from)})`, { report: r.id, to: r.from });
+        setAgent(r.from, { message: voiceMsg(r.from, approved ? 'approve' : 'reject') });
+        return send(res, 200, r);
+      }
+    }
+    if (req.method === 'GET') {
+      const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+      const abs = path.join(WEB, rel);
+      if (!abs.startsWith(WEB + path.sep) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) return send(res, 404, { error: 'not found' });
+      return send(res, 200, fs.readFileSync(abs), TYPES[path.extname(abs)] || 'application/octet-stream');
+    }
+    send(res, 404, { error: 'not found' });
+  } catch (e) { send(res, 500, { error: e.message }); }
+}).listen(PORT, '127.0.0.1', () => console.log(`Good Boy office → http://localhost:${PORT}`));

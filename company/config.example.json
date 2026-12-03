@@ -1,0 +1,8 @@
+{
+  "companyName": "Good Boy",
+  "port": 4321,
+  "meeting": "auto",
+  "sessionReuse": true,
+  "sessionReuseHours": 12,
+  "sessionTimeoutMin": 40
+}

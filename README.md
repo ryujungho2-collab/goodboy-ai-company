@@ -1,0 +1,104 @@
+# Good Boy · AI-Company
+
+로컬에서 실행하는 AI 직원 업무 보드와 사무실 화면입니다.
+
+## 실행
+
+Node.js와 Git이 설치된 환경에서 프로젝트 루트를 엽니다. 서버는 Node.js
+내장 모듈을 사용하므로 별도의 `npm install`은 필요하지 않습니다.
+직원에게 실제 작업을 맡기려면 해당 직원이 사용하는 CLI의 설치와 로그인이
+별도로 필요합니다.
+
+처음 받은 사본에서는 아래 PowerShell 명령으로 설정 예시를 복사할 수 있습니다.
+기존 설정이 있으면 그대로 보존합니다.
+
+```powershell
+if (!(Test-Path company/config.json)) {
+  Copy-Item company/config.example.json company/config.json
+}
+if (!(Test-Path company/projects.json)) {
+  Copy-Item company/projects.example.json company/projects.json
+}
+node tools/server.mjs
+```
+
+브라우저에서 `http://localhost:4321`을 엽니다. Windows에서는 `start.bat`도
+사용할 수 있습니다. 포트를 바꾼 경우에는 변경한 주소로 직접 접속합니다.
+작업할 프로젝트는 화면에서 등록합니다. 프로젝트 경로와 PC별 실행 파일 경로는
+`company/projects.json`, `company/config.json`에만 보관합니다.
+업무·보고서·직원 상태 등은 실행 중 `company/`에 생성됩니다.
+
+## Git 관리 범위
+
+- 관리 대상: `tools/` 소스, `office/` 화면과 `.webp` 이미지, 라이선스,
+  `start.bat`, 이 문서, `.gitignore`, `company/*.example.json` 두 파일.
+- 제외 대상: `company/`의 실제 설정·업무 기록·첨부·논문·로그,
+  `workspace/`, `tools/sprites/.chrome/`, 의존성 폴더와 로컬 인증 설정.
+- 제외된 운영 데이터는 Git으로 백업되지 않습니다. 필요하면 별도 보관합니다.
+
+T-015 검토를 이어 받아 소스 관리 목적에 맞춰 운영 데이터 전체를 제외했습니다.
+화면에 필요한 이미지와 생성 도구는 함께 관리하며 기존 운영 파일은 변경하지 않습니다.
+
+루트에서 다음 명령으로 저장소와 포함·제외 범위를 확인합니다.
+
+```powershell
+git status --short --branch --untracked-files=all
+git check-ignore -v company/config.json company/tasks.json tools/sprites/.chrome/ workspace/
+git ls-files --others --exclude-standard
+```
+
+저장소 초기화만으로 파일 이력이 저장되지는 않습니다. 최초 커밋 전에는 소스가
+`??`(미추적)로 표시됩니다. 이번 T-017 작업은 제외 규칙·설정 예시·실행 안내와
+로컬 저장소 초기화까지이며, 스테이징·커밋·원격 저장소 등록·푸시는 수행하지 않습니다.
+
+## 하네스 테스트
+
+실제 CLI 대신 가짜 엔진(`tools/fake-engine.mjs`)으로 지시 → 분배 → 작업 → 검증 → 보고 →
+반려·이어가기·취소 흐름을 돌립니다. 토큰이 들지 않고, 테스트마다 임시 폴더에 회사를 따로 띄우므로
+`company/` 운영 데이터는 건드리지 않습니다.
+
+```powershell
+node --test tools/test/harness.test.mjs
+```
+
+하네스를 고친 뒤에는 이 테스트를 먼저 돌립니다. 가짜 엔진은 지시문 안의 `[[slow:ms]]`, `[[fail]]`,
+`[[write:파일]]`, `[[plan:직원,…]]`, `[[badjson]]`, `[[badonce]]` 표시로 행동을 바꿉니다.
+
+## 주요 설정 (`company/config.json`)
+
+| 키 | 기본 | 뜻 |
+|---|---|---|
+| `meeting` | `"auto"` | 회의: `true` 항상 · `false` 안 함 · `"auto"` 큰 지시만 |
+| `sessionReuse` / `sessionReuseHours` | `true` / `12` | 반려·재개·질문·이어서 시키기에서 지난 세션 이어가기 |
+| `sessionTimeoutMin` | `40` | 한 세션이 이보다 오래 걸리면 정리 |
+| `limitFloor` | `5` | 엔진 한도가 이 % 이하면 분배·회의에서 빼고 대신 맡김 |
+| `projectLock` | `true` | 같은 폴더를 고치는 업무는 한 번에 하나씩 (순서 대기) |
+| `checkRetry` / `checkTimeoutMin` | `1` / `10` | 검증 실패 시 고쳐 오게 하는 횟수 · 검증 시간 제한 |
+
+프로젝트별 검증 명령(예: `npm test`)은 프로젝트 탭의 "🧪 검증 명령 설정"에서 정합니다.
+
+## 사무실 그림 바꾸기 (`office/office/*.webp`)
+
+| 파일 | 크기 | 만드는 곳 |
+|---|---|---|
+| `floor.webp` · `chairs.webp` | 1536×1024 (같은 좌표) | `tools/sprites/bg-gen.html` → `node tools/sprites/bg-build.mjs` |
+| `<캐릭터><시트>.webp` (9명 × 6장) | 칸 220×280 가로 한 줄 | `tools/sprites/gen.html` → `node tools/sprites/build.mjs` |
+
+- 시트: 없음·`2`·`3`·`mini`·`phone` 은 8칸, `walk` 은 20칸(앞걸음 0~7, 뒷걸음 8~15, 꼬마 16~19).
+  칸마다 발끝이 칸 아래(y≈278)에 오게, 배경은 투명. 칸 번호와 자세는 `office/office-view.js` 의 `POSES`.
+- 색·귀·꼬리만 바꾸려면 `gen.html` 의 `SPECIES` 값을 고치고 `build.mjs` 를 돌린다(그림 + `office-atlas.js` 재생성).
+- 직접 그린 그림으로 바꾸려면 같은 이름·같은 칸 규격으로 덮어쓴다. 이후 `build.mjs` 를 돌리면 덮어써지니 주의.
+- 바닥 배치(책상·길)를 바꾸면 `office/office-world.js` 좌표와 `office-atlas.js` 의 `chairs` 도 맞춰야 한다.
+- 바꾼 뒤 브라우저에서 Ctrl+F5.
+
+## 로컬 직원 (Prospero)
+
+파고는 [Prospero](https://github.com/skeeto/prospero)(`prospero run`)와 내 PC의 로컬 모델(Ollama 등 OpenAI 호환 서버)로 일합니다.
+토큰 비용과 사용 한도가 없어서, 반복 작업과 한도가 바닥난 직원(특히 Codex 리뷰)의 대타를 맡습니다.
+
+- Prospero: `%LOCALAPPDATA%\Programs\prospero\Prospero.exe` (릴리스 zip을 풀어 둡니다) 또는 `config.json` 의 `prosperoBin`
+- 모델 서버: 기본 `http://localhost:11434/v1/` (Ollama). 바꾸려면 `prosperoUrl`
+- 모델: 직원 탭에서 고릅니다 (로컬 모델 목록을 서버에서 읽어 옵니다). 기본 `qwen3-coder-32k:latest`
+- `prosperoTurnBudget` (기본 300): 한 턴의 도구 호출 상한. 넘으면 멈추고 '단계 예산 초과'로 보고합니다
+- 회사 전용 설정 `company/prospero.ini` 를 자동으로 만들어 쓰므로 전역 `prospero.ini` 는 건드리지 않습니다
+

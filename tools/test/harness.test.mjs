@@ -1,0 +1,560 @@
+// 하네스 테스트 — 실제 CLI 대신 가짜 엔진(tools/fake-engine.mjs)으로 회사 전체 흐름을 돌린다. 토큰 0.
+// 실행: node --test tools/test/
+// 테스트마다 임시 폴더에 회사 데이터·git 프로젝트·서버를 따로 띄우므로 운영 데이터(company/)는 건드리지 않는다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((ok) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+async function company({ limits = null, config = {}, env: extraEnv = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-test-'));
+  const data = path.join(dir, 'company'), proj = path.join(dir, 'proj');
+  fs.mkdirSync(data, { recursive: true }); fs.mkdirSync(proj, { recursive: true });
+  const git = (...a) => execFileSync('git', ['-C', proj, '-c', 'user.name=test', '-c', 'user.email=t@t', ...a], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(proj, 'README.md'), '# 테스트 프로젝트\n');
+  git('init', '-q'); git('add', '.'); git('commit', '-q', '-m', 'init');
+  const port = await freePort();
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ companyName: 'Test', port, ...config }));
+  fs.writeFileSync(path.join(data, 'projects.json'), JSON.stringify([{ id: 'proj', name: 'proj', path: proj, addedAt: new Date().toISOString() }]));
+  const limitsFile = path.join(dir, 'limits.json');
+  fs.writeFileSync(limitsFile, JSON.stringify(limits || {}));
+  const fakeLog = path.join(dir, 'fake.jsonl');
+  const env = { ...process.env, GB_DATA: data, GB_FAKE_ENGINE: '1', GB_FAKE_LOG: fakeLog, GB_LIMITS_FILE: limitsFile, CODEX_HOME: path.join(dir, 'codex-home'), GB_NO_TERMINAL: '1', ...extraEnv };
+  const server = spawn(process.execPath, [path.join(ROOT, 'tools', 'server.mjs')], { env, stdio: 'ignore', windowsHide: true });
+  const base = `http://127.0.0.1:${port}`;
+  const api = async (url, body) => {
+    const res = await fetch(base + url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(j.error || res.statusText); e.status = res.status; throw e; }
+    return j;
+  };
+  for (let i = 0; i < 100; i++) { try { await api('/api/company'); break; } catch { await sleep(100); } }
+  const state = () => api('/api/company');
+  const task = async (id) => (await state()).tasks.find((t) => t.id === id);
+  const waitFor = async (fn, what, ms = 30000) => {
+    const end = Date.now() + ms; let last;
+    while (Date.now() < end) { last = await fn(await state()); if (last) return last; await sleep(150); }
+    const st = await state().catch(() => ({ tasks: [] }));   // 실패 원인을 바로 볼 수 있게 업무 상태를 붙인다
+    throw new Error(`시간 초과: ${what} — ${st.tasks.map((t) => `${t.id}:${t.assignee}:${t.status}:${String(t.note || '').slice(0, 80)}`).join(' | ')}`);
+  };
+  const calls = () => { try { return fs.readFileSync(fakeLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const stop = async () => {
+    const s = await state().catch(() => null);
+    for (const t of s?.tasks || []) for (const p of [t.workerPid, t.pid]) if (p && alive(p)) { try { process.kill(p); } catch {} }
+    server.kill(); await sleep(200);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  };
+  return { api, state, task, waitFor, calls, stop, proj, data };
+}
+// 보고 대기가 될 때까지 기다렸다가 업무와 보고서를 돌려준다
+async function untilReport(c, id) {
+  const t = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === id); return t && ['review', 'blocked'].includes(t.status) && t; }, `${id} 보고`);
+  const r = (await c.state()).reports.find((x) => x.id === t.report);
+  return { t, r };
+}
+
+test('직접 지시 → 작업 → 보고서 (모델·강도·세션·바뀐 파일 기록)', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: 'README 오타 고쳐줘 [[write:fix.txt]]', to: 'kongi', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(t.status, 'review');
+    assert.equal(r.structured?.headline, '가짜 보고');
+    assert.ok(r.changes.some((x) => x.file === 'fix.txt'), '바뀐 파일에 fix.txt');
+    assert.ok(t.sessions?.kongi?.id, '세션 ID 저장');
+    assert.equal(t.sessions.kongi.inTok, 1000);
+    const call = c.calls().at(-1);
+    assert.equal(call.model, 'claude-haiku-5-5'); assert.equal(call.effort, 'low');   // 콩이 역할 기본값
+  } finally { await c.stop(); }
+});
+
+test('지시창에서 고른 모델·강도가 그 업무에만 적용된다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 수정', to: 'usagi', project: 'proj', model: 'claude-opus-5-5', effort: 'max' });
+    await untilReport(c, t0.id);
+    const call = c.calls().at(-1);
+    assert.equal(call.model, 'claude-opus-5-5'); assert.equal(call.effort, 'max');
+    await assert.rejects(c.api('/api/request', { text: 'x', to: 'shisa', effort: 'high' }), /추론 강도/);
+    await assert.rejects(c.api('/api/request', { text: 'x', to: 'usagi', model: 'a b;rm' }), /모델 이름/);
+  } finally { await c.stop(); }
+});
+
+test('반려하고 다시 시키기 → 지난 세션을 이어서 한다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '버튼 고쳐줘', to: 'kongi', project: 'proj' });
+    const first = await untilReport(c, t0.id);
+    const sid = first.t.sessions.kongi.id;
+    await c.api(`/api/report/${first.r.id}`, { action: 'reject', comment: '색이 틀렸어', rerun: true });
+    const t = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'review' && t.report !== first.r.id && t; }, '다시 보고');
+    const call = c.calls().at(-1);
+    assert.equal(call.resumeId, sid, '같은 세션으로 이어감');
+    assert.match(call.prompt, /색이 틀렸어/);
+    assert.equal(t.sessions.kongi.turns, 2);
+    const r2 = (await c.state()).reports.find((x) => x.id === t.report);
+    assert.equal(r2.structured.headline, '이어서 가짜 보고');
+  } finally { await c.stop(); }
+});
+
+test('새 세션으로 체크하면 이어가지 않는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일', to: 'kongi', project: 'proj' });
+    const first = await untilReport(c, t0.id);
+    await c.api(`/api/report/${first.r.id}`, { action: 'reject', comment: '처음부터', rerun: true, fresh: true });
+    await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'review' && t.report !== first.r.id; }, '다시 보고');
+    assert.equal(c.calls().at(-1).resumeId, null);
+  } finally { await c.stop(); }
+});
+
+test('보고서 질문 → 일한 세션에 읽기 전용으로 이어서 답한다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일', to: 'kongi', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    await c.api(`/api/report/${r.id}/ask`, { question: '왜 그렇게 했어?' });
+    const r2 = await c.waitFor((s) => { const x = s.reports.find((y) => y.id === r.id); return x.thread?.at(-1)?.from === 'kongi' && x; }, '답변');
+    assert.match(r2.thread.at(-1).text, /지난 세션 기억함/);
+    const call = c.calls().at(-1);
+    assert.equal(call.resumeId, t.sessions.kongi.id); assert.equal(call.readOnly, true);
+  } finally { await c.stop(); }
+});
+
+test('피드백 → 직원이 기억하고, 보고서만 다시 쓴다 (파일은 안 고침)', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일 [[write:a.txt]]', to: 'kongi', project: 'proj' });
+    const { r } = await untilReport(c, t0.id);
+    const before = c.calls().length;
+    await c.api(`/api/report/${r.id}/feedback`, { text: '결론부터 3줄로 써', rewrite: true });
+    const r2 = await c.waitFor((s) => { const x = s.reports.find((y) => y.id === r.id); return x.rewrittenAt && !x.rewriting && x; }, '다시 쓴 보고서');
+    assert.equal(r2.structured.headline, '이어서 다시 쓴 가짜 보고');
+    assert.equal(r2.rewrites.length, 1);
+    const call = c.calls().slice(before).find((x) => x.kind === 'rewrite');
+    assert.equal(call.readOnly, true);
+    const s = await c.state();
+    assert.equal(s.agents.kongi.notes.at(-1).text, '결론부터 3줄로 써');
+    // 다음 일 지시에 피드백이 붙는다
+    const t1 = await c.api('/api/request', { text: '다른 일', to: 'kongi', project: 'proj' });
+    await untilReport(c, t1.id);
+    assert.match(c.calls().at(-1).prompt, /사장님이 전에 준 피드백[\s\S]*결론부터 3줄로 써/);
+  } finally { await c.stop(); }
+});
+
+test('이어서 시키기 → 후속 업무가 같은 세션을 넘겨받는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '1단계', to: 'kongi', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    const f = await c.api(`/api/report/${r.id}/follow`, { text: '2단계도 해줘' });
+    assert.equal(f.resumed, true);
+    const t2 = (await untilReport(c, f.id)).t;
+    assert.equal(t2.parent, t0.id);
+    const call = c.calls().at(-1);
+    assert.equal(call.resumeId, t.sessions.kongi.id); assert.match(call.prompt, /2단계도 해줘/);
+  } finally { await c.stop(); }
+});
+
+test('진행 중인 업무 취소 → 프로세스가 멈추고 취소됨', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '오래 걸리는 일 [[slow:60000]]', to: 'kongi', project: 'proj' });
+    const t = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'doing' && t.pid && t; }, '진행 중');
+    await sleep(300);
+    const r = await c.api(`/api/task/${t0.id}/cancel`, {});
+    assert.deepEqual(r.stopped, [t0.id]);
+    await sleep(500);
+    const after = await c.task(t0.id);
+    assert.equal(after.status, 'canceled');
+    assert.equal(alive(t.workerPid), false, '작업 프로세스 종료'); assert.equal(alive(t.pid), false, 'CLI 프로세스 종료');
+    await assert.rejects(c.api(`/api/task/${t0.id}/cancel`, {}), /취소할 수 있는 업무가 없어요/);
+  } finally { await c.stop(); }
+});
+
+test('엔진이 실패하면 막힘 보고서가 남는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '실패할 일 [[fail]]', to: 'kongi', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(t.status, 'blocked'); assert.equal(r.failed, true);
+  } finally { await c.stop(); }
+});
+
+test('작은 지시는 회의 없이, 한도가 바닥난 엔진 직원은 다른 엔진 직원이 대신 맡는다', async () => {
+  const c = await company({ limits: { codex: { weekly: { left: 1 } }, claude: { weekly: { left: 60 } } } });
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 수정 [[plan:hachiware,rakko,momonga]]', to: 'chiikawa', project: 'proj' });
+    const parent = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'done' && t.children?.length && t; }, '분배');
+    const s = await c.state();
+    const kids = s.tasks.filter((x) => x.parent === t0.id);
+    assert.deepEqual(kids.map((k) => k.assignee).sort(), ['momonga', 'pago', 'usagi'], '하치와레→우사기, 랏코 리뷰→파고(로컬)');
+    assert.equal(c.calls().filter((x) => x.kind === 'meeting').length, 0, '회의 없음');
+    const plan = c.calls().find((x) => x.kind === 'plan');
+    assert.match(plan.prompt, /맡길 수 없는 직원[\s\S]*하치와레/);
+    assert.ok(parent.children.length === 3);
+  } finally { await c.stop(); }
+});
+
+test('큰 지시는 회의를 열고 회의록을 남긴다 (회의 발언은 추론 낮음)', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '프로젝트 전체 구조 설계해줘 [[plan:kongi]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).status === 'done', '분배', 60000);
+    const meets = c.calls().filter((x) => x.kind === 'meeting');
+    assert.ok(meets.length >= 2, '회의 발언');
+    assert.ok(meets.filter((m) => m.engine !== 'gemini').every((m) => m.effort === 'low'), '회의 발언은 low');
+    const s = await c.state();
+    assert.ok(s.reports.some((r) => r.kind === 'minutes' && r.task === t0.id), '회의록');
+  } finally { await c.stop(); }
+});
+
+test('같은 폴더를 고치는 업무는 순서대로 — 동시에 고치지 않는다', async () => {
+  const c = await company();
+  try {
+    const a = await c.api('/api/request', { text: '첫 번째 [[slow:2000]] [[write:a.txt]]', to: 'kongi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', 'a 진행');
+    const b = await c.api('/api/request', { text: '두 번째 [[write:b.txt]]', to: 'usagi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === b.id).status === 'waiting', 'b 순서 대기');
+    const ra = await untilReport(c, a.id), rb = await untilReport(c, b.id);
+    const calls = c.calls().filter((x) => x.kind === 'work');
+    const ca = calls.find((x) => /첫 번째/.test(x.prompt)), cb = calls.find((x) => /두 번째/.test(x.prompt));
+    assert.ok(cb.at >= ca.at + 2000, 'b 는 a 가 끝난 뒤 시작');
+    assert.deepEqual(ra.r.changes.map((x) => x.file), ['a.txt'], 'a 보고서엔 a 파일만');
+    assert.deepEqual(rb.r.changes.map((x) => x.file), ['b.txt'], 'b 보고서엔 b 파일만');
+  } finally { await c.stop(); }
+});
+
+test('순서 대기 중인 업무도 취소할 수 있다', async () => {
+  const c = await company();
+  try {
+    const a = await c.api('/api/request', { text: '오래 [[slow:5000]]', to: 'kongi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', 'a 진행');
+    const b = await c.api('/api/request', { text: '기다리는 일', to: 'usagi', project: 'proj' });
+    const tb = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === b.id); return t.status === 'waiting' && t; }, 'b 대기');
+    await c.api(`/api/task/${b.id}/cancel`, {});
+    await sleep(400);
+    assert.equal((await c.task(b.id)).status, 'canceled');
+    assert.equal(alive(tb.workerPid), false);
+    assert.equal(c.calls().filter((x) => /기다리는 일/.test(x.prompt)).length, 0, '엔진은 한 번도 안 불림');
+  } finally { await c.stop(); }
+});
+
+// 검증 명령: CHECK_OK 파일이 있으면 통과. 가짜 엔진이 [[write:CHECK_OK]] 를 하면 통과하게 된다.
+const CHECK = `node -e "process.exit(require('fs').existsSync('CHECK_OK')?0:3)"`;
+async function setCheck(c) { await c.api('/api/projects/proj/check', { check: CHECK }); }
+
+test('검증 관문 — 통과하면 결과가 보고서에 붙는다', async () => {
+  const c = await company();
+  try {
+    await setCheck(c);
+    const t0 = await c.api('/api/request', { text: '고쳐줘 [[write:CHECK_OK]]', to: 'kongi', project: 'proj' });
+    const { r } = await untilReport(c, t0.id);
+    assert.equal(r.check.ok, true); assert.equal(r.check.cmd, CHECK);
+    assert.equal(c.calls().filter((x) => x.kind === 'work').length, 1, '다시 시키지 않음');
+  } finally { await c.stop(); }
+});
+
+test('검증 관문 — 실패하면 출력과 함께 같은 세션에 돌려보내 한 번 고치게 한다', async () => {
+  const c = await company();
+  try {
+    await setCheck(c);
+    const t0 = await c.api('/api/request', { text: '고쳐줘 (검증 파일 안 만듦)', to: 'kongi', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    const works = c.calls().filter((x) => x.kind === 'work');
+    assert.equal(works.length, 2, '한 번 더 고치러 감');
+    assert.equal(works[1].resumeId, t.sessions.kongi.id, '같은 세션');
+    assert.match(works[1].prompt, /검증 명령[\s\S]*실패했어 \(exit 3\)/);
+    assert.equal(r.check.ok, false); assert.equal(r.check.retried, true); assert.equal(r.check.code, 3);
+  } finally { await c.stop(); }
+});
+
+test('보고서 형식이 틀리면 일은 다시 안 하고 보고서만 다시 받는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일 [[badonce]] [[write:x.txt]]', to: 'kongi', project: 'proj' });
+    const { r } = await untilReport(c, t0.id);
+    assert.equal(r.repaired, true);
+    assert.equal(r.structured?.headline, '이어서 가짜 보고');
+    const calls = c.calls();
+    assert.equal(calls.at(-1).readOnly, true, '고칠 땐 읽기 전용');
+    assert.deepEqual(r.changes.map((x) => x.file), ['x.txt']);
+  } finally { await c.stop(); }
+});
+
+test('성적표 — 승인·반려·검증·토큰이 직원별로 집계된다', async () => {
+  const c = await company();
+  try {
+    await setCheck(c);
+    const a = await c.api('/api/request', { text: '일1 [[write:CHECK_OK]]', to: 'kongi', project: 'proj' });
+    const ra = await untilReport(c, a.id);
+    await c.api(`/api/report/${ra.r.id}`, { action: 'approve' });
+    fs.rmSync(path.join(c.proj, 'CHECK_OK'));          // 두 번째 일은 검증이 실패하도록
+    const b =await c.api('/api/request', { text: '일2', to: 'kongi', project: 'proj' });
+    const rb = await untilReport(c, b.id);
+    await c.api(`/api/report/${rb.r.id}`, { action: 'reject', comment: '아니야' });
+    const s = (await c.state()).stats.kongi;
+    assert.equal(s.tasks, 2); assert.equal(s.done, 1);
+    assert.equal(s.approved, 1); assert.equal(s.rejected, 1); assert.equal(s.approveRate, 50);
+    assert.equal(s.checks, 2); assert.equal(s.checksOk, 1);
+    assert.ok(s.avgIn > 0 && s.tokTasks === 2);
+    assert.equal((await c.state()).stats.usagi.tasks, 0);
+  } finally { await c.stop(); }
+});
+
+test('세션 대화 보기 — 지시·답변이 세션별로 모이고, 이어간 대화도 한 줄기로 보인다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '첫 지시 [[write:s.txt]]', to: 'kongi', project: 'proj' });
+    const first = await untilReport(c, t0.id);
+    await c.api(`/api/report/${first.r.id}`, { action: 'reject', comment: '두 번째 요청', rerun: true });
+    await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'review' && t.report !== first.r.id; }, '다시 보고');
+    const tr = await c.api(`/api/session?task=${t0.id}&agent=kongi`);
+    const prompts = tr.items.filter((x) => x.role === 'prompt');
+    assert.equal(prompts.length, 2); assert.match(prompts[0].text, /첫 지시/); assert.match(prompts[1].text, /두 번째 요청/);
+    assert.equal(prompts[1].resume, tr.id);
+    assert.ok(tr.items.filter((x) => x.role === 'agent').length >= 2);
+    assert.equal(tr.busy, false); assert.equal(tr.canResume, true);
+  } finally { await c.stop(); }
+});
+
+test('세션 터미널 열기 — 일하는 중엔 막고, 끝나면 이어갈 명령을 준다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '오래 [[slow:3000]]', to: 'kongi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).sessions?.kongi?.id || null, '세션 생김').catch(() => null);
+    // 진행 중엔 세션 기록이 아직 없을 수 있다 → 끝난 뒤를 본다
+    const { t } = await untilReport(c, t0.id);
+    const r = await c.api('/api/session/open', { task: t0.id, agent: 'kongi' });
+    assert.equal(r.opened, false); assert.match(r.command, new RegExp(`claude --resume ${t.sessions.kongi.id}`));
+    // 다시 일하는 중으로 만들면 막힌다
+    await c.api(`/api/report/${t.report}`, { action: 'reject', comment: '다시 [[slow:3000]]', rerun: true });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).status === 'doing', '다시 진행');
+    await assert.rejects(c.api('/api/session/open', { task: t0.id, agent: 'kongi' }), /일하는 중/);
+  } finally { await c.stop(); }
+});
+
+test('Codex 가 오류 이벤트로 실패하면 그 이유가 막힘 보고서에 남는다 (exit 1 만 남지 않게)', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '리뷰 [[fail]]', to: 'rakko', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(t.status, 'blocked');
+    assert.match(r.body, /fake failure/);
+  } finally { await c.stop(); }
+});
+
+test('보고서 — 답·완료 기준·결정(선택지·추천)·커밋 판단이 구조로 남는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '뭐가 문제인지 봐줘', to: 'kongi', project: 'proj' });
+    const { r } = await untilReport(c, t0.id);
+    const s = r.structured;
+    assert.equal(s.answer, '가짜 답: 문제는 이거예요');
+    assert.deepEqual(s.criteria[0], { item: '가짜 기준', met: true, evidence: '가짜 근거' });
+    assert.deepEqual(s.decide[0], { q: 'A냐 B냐', options: ['A', 'B'], recommend: 'A', why: '싸서' });
+    assert.deepEqual(s.commit, { safe: true, why: '이 업무 변경만' });
+    assert.match(c.calls().at(-1).prompt, /"answer"[\s\S]*"criteria"[\s\S]*"commit"/);
+  } finally { await c.stop(); }
+});
+
+test('짧은 후속 지시엔 같은 프로젝트의 최근 지시와 결과가 붙는다', async () => {
+  const c = await company();
+  try {
+    const a = await c.api('/api/request', { text: '움직이는 건축 모델 만들어줘', to: 'kongi', project: 'proj' });
+    await untilReport(c, a.id);
+    const b = await c.api('/api/request', { text: '더 해봐', to: 'kongi', project: 'proj' });
+    await untilReport(c, b.id);
+    const p = c.calls().at(-1).prompt;
+    assert.match(p, /최근 사장님 지시와 결과[\s\S]*움직이는 건축 모델 만들어줘[\s\S]*가짜 보고/);
+    assert.match(p, /후속·정정일 가능성/);
+  } finally { await c.stop(); }
+});
+
+test('팀장 분배 — 목표와 완료 기준이 업무로 흘러가 작업 지시에 들어간다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일 [[plan:kongi]]', to: 'chiikawa', project: 'proj' });
+    const p = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'done' && t.children?.length && t; }, '분배');
+    assert.equal(p.goal, '가짜 목표');
+    const kid = (await c.state()).tasks.find((x) => x.parent === t0.id);
+    assert.deepEqual(kid.criteria, ['kongi.txt 가 있다']);
+    await untilReport(c, kid.id);
+    const work = c.calls().filter((x) => x.kind === 'work').at(-1).prompt;
+    assert.match(work, /완료 기준 \(보고서 criteria[\s\S]*kongi\.txt 가 있다/);
+    assert.match(work, /사장님 목표: 가짜 목표/);
+  } finally { await c.stop(); }
+});
+
+test('모호한 지시 — 팀장이 먼저 묻고, 답하면 그 답으로 다시 분배한다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '뭔가 만들어봐 [[ask]] [[plan:kongi]]', to: 'chiikawa', project: 'proj' });
+    const t = await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'review' && t; }, '질문');
+    const q = (await c.state()).reports.find((r) => r.id === t.report);
+    assert.equal(q.kind, 'clarify'); assert.equal(q.ask.q, '무엇을 만들까요?'); assert.deepEqual(q.ask.options, ['계산기', '달력']);
+    assert.equal((await c.state()).tasks.filter((x) => x.parent === t0.id).length, 0, '묻는 동안 분배 안 함');
+    await c.api(`/api/report/${q.id}/clarify`, { answer: '계산기' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).children?.length, '답 받고 분배');
+    const plan = c.calls().filter((x) => x.kind === 'plan').at(-1).prompt;
+    assert.match(plan, /사장님이 질문에 답한 내용[\s\S]*A: 계산기/);
+  } finally { await c.stop(); }
+});
+
+test('막힘 진단 — 한도 오류는 이유·풀리는 시각·할 일이 보고서에 남고, 다른 직원에게 넘길 수 있다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '리뷰 [[quota]]', to: 'rakko', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(r.failure.kind, 'limit'); assert.match(r.failure.reset, /Nov 4th/);
+    assert.match(r.body, /사용 한도 소진[\s\S]*할 수 있는 것/);
+    await c.api(`/api/task/${t0.id}/reassign`, { to: 'momonga' });
+    // 넘겨받은 지시에도 [[quota]] 가 남아 있어 가짜 엔진은 다시 실패한다 — 여기선 '넘겨져서 다른 엔진으로 실행됐는지'만 본다
+    await c.waitFor((s) => { const x = s.tasks.find((y) => y.id === t0.id); return x.assignee === 'momonga' && ['review', 'blocked'].includes(x.status) && x; }, '넘겨받아 실행');
+    const last = c.calls().at(-1);
+    assert.equal(last.engine, 'claude'); assert.match(last.prompt, /원래 랏코 담당/);
+  } finally { await c.stop(); }
+});
+
+test('시작 전 한도 확인 — 엔진이 0% 면 CLI 를 띄우지 않고 바로 막힘으로 알린다', async () => {
+  const c = await company({ limits: { codex: { weekly: { left: 0 } } } });
+  try {
+    const t0 = await c.api('/api/request', { text: '리뷰해줘', to: 'rakko', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(t.status, 'blocked'); assert.equal(r.failure.kind, 'limit'); assert.match(r.body, /시작하지 않았어요/);
+    assert.equal(c.calls().length, 0, '엔진 호출 0번');
+  } finally { await c.stop(); }
+});
+
+test('회의록 — 결정과 배정이 회의 내용보다 먼저 나온다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '프로젝트 전체 구조 설계해줘 [[plan:kongi]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).status === 'done', '분배', 60000);
+    const m = (await c.state()).reports.find((r) => r.kind === 'minutes' && r.task === t0.id);
+    const b = m.body;
+    assert.ok(b.indexOf('── 결정 ──') < b.indexOf('── 회의 내용 ──'));
+    assert.ok(b.indexOf('── 업무 배정 ──') < b.indexOf('── 회의 내용 ──'));
+    assert.match(b, /🎯 목표: 가짜 목표/);
+  } finally { await c.stop(); }
+});
+
+test('Prospero 로컬 직원 — prospero run 으로 일하고, 반려하면 --resume 으로 같은 세션을 잇는다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '간단한 수정 [[write:p.txt]]', to: 'pago', project: 'proj' });
+    const first = await untilReport(c, t0.id);
+    assert.equal(first.r.structured.headline, '가짜 보고');
+    const call = c.calls().at(-1);
+    assert.equal(call.engine, 'prospero'); assert.equal(call.model, 'local/qwen3-coder-32k:latest'); assert.equal(call.readOnly, false);
+    const sid = first.t.sessions.pago.id;
+    assert.match(sid, /^20261101-/);
+    assert.equal(first.t.sessions.pago.inTok, 900);
+    await c.api(`/api/report/${first.r.id}`, { action: 'reject', comment: '다시', rerun: true });
+    await c.waitFor((s) => { const t = s.tasks.find((x) => x.id === t0.id); return t.status === 'review' && t.report !== first.r.id; }, '다시 보고');
+    assert.equal(c.calls().at(-1).resumeId, sid);
+    const tr = await c.api(`/api/session?task=${t0.id}&agent=pago`);
+    assert.ok(tr.items.some((x) => x.role === 'agent') && tr.items.filter((x) => x.role === 'prompt').length === 2);
+  } finally { await c.stop(); }
+});
+
+test('Codex 가 바닥나면 랏코 리뷰는 로컬 일꾼이 읽기 전용으로, 다른 일이 끝난 뒤에 대신한다', async () => {
+  const c = await company({ limits: { codex: { weekly: { left: 0 } } } });
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 수정 [[plan:usagi,rakko]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).children?.length, '분배');
+    const kids = (await c.state()).tasks.filter((x) => x.parent === t0.id);
+    const review = kids.find((k) => k.assignee === 'pago');
+    assert.ok(review, '랏코 → 파고'); assert.equal(review.readOnly, true); assert.equal(review.review, true);
+    await untilReport(c, review.id);
+    const calls = c.calls().filter((x) => x.kind === 'work');
+    const rc = calls.find((x) => x.engine === 'prospero'), uc = calls.find((x) => x.engine === 'claude');
+    assert.equal(rc.readOnly, true, '리뷰는 읽기 전용(-r readonly)');
+    assert.ok(rc.at > uc.at, '리뷰는 다른 일 다음');
+  } finally { await c.stop(); }
+});
+
+test('시작 전 확인 — 로컬 모델 서버가 꺼져 있으면 기다리지 않고 바로 막힘으로 알린다', async () => {
+  const c = await company({ config: { prosperoUrl: 'http://127.0.0.1:9/v1/' }, env: { GB_FAKE_PREFLIGHT: '1' } });
+  try {
+    const t0 = await c.api('/api/request', { text: '일', to: 'pago', project: 'proj' });
+    const { t, r } = await untilReport(c, t0.id);
+    assert.equal(t.status, 'blocked'); assert.equal(r.failure.kind, 'local-down');
+    assert.equal(c.calls().length, 0, '엔진을 띄우지 않음');
+  } finally { await c.stop(); }
+});
+
+test('곁대화(포크) — 일하는 중에도 Claude 세션을 포크해서 열 수 있다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '첫 일', to: 'kongi', project: 'proj' });
+    const { t } = await untilReport(c, t0.id);
+    await c.api(`/api/report/${t.report}`, { action: 'reject', comment: '다시 [[slow:3000]]', rerun: true });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).status === 'doing', '진행');
+    await assert.rejects(c.api('/api/session/open', { task: t0.id, agent: 'kongi' }), /일하는 중/);
+    const r = await c.api('/api/session/open', { task: t0.id, agent: 'kongi', fork: true });
+    assert.match(r.command, new RegExp(`claude --resume ${t.sessions.kongi.id} --fork-session`));
+  } finally { await c.stop(); }
+});
+
+test('보고서 스키마 강제 — 보고서를 받는 Claude·Codex 실행에만 스키마를 넘긴다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 일', to: 'kongi', project: 'proj' });
+    await untilReport(c, t0.id);
+    const t1 = await c.api('/api/request', { text: '리뷰', to: 'rakko', project: 'proj' });
+    await untilReport(c, t1.id);
+    const t2 = await c.api('/api/request', { text: '일', to: 'pago', project: 'proj' });
+    await untilReport(c, t2.id);
+    const calls = c.calls();
+    assert.equal(calls.find((x) => x.engine === 'claude').schema, true);
+    assert.equal(calls.find((x) => x.engine === 'codex').schema, true);
+    assert.equal(calls.find((x) => x.engine === 'prospero').schema, false, 'Prospero 는 스키마 옵션 없음');
+    const t3 = await c.api('/api/request', { text: '작은 일 [[plan:kongi]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t3.id).status === 'done', '분배');
+    assert.equal(c.calls().find((x) => x.kind === 'plan').schema, false, '분배(계획)엔 보고서 스키마 안 씀');
+  } finally { await c.stop(); }
+});
+
+test('프로젝트 브리핑 — 보고서 learned 가 쌓여 다음 지시에 붙고, 사장님이 지울 수 있다', async () => {
+  const c = await company();
+  try {
+    const a = await c.api('/api/request', { text: '일 [[learn:테스트는 node --test 로 돌린다]]', to: 'kongi', project: 'proj' });
+    await untilReport(c, a.id);
+    let p = (await c.api('/api/projects')).find((x) => x.id === 'proj');
+    assert.equal(p.brief.length, 1); assert.equal(p.brief[0].text, '테스트는 node --test 로 돌린다');
+    const b = await c.api('/api/request', { text: '다른 일 [[learn:테스트는 node --test 로 돌린다.]]', to: 'usagi', project: 'proj' });
+    await untilReport(c, b.id);
+    assert.match(c.calls().at(-1).prompt, /프로젝트 브리핑[\s\S]*테스트는 node --test 로 돌린다/);
+    p = (await c.api('/api/projects')).find((x) => x.id === 'proj');
+    assert.equal(p.brief.length, 1, '비슷한 사실은 합친다');
+    await c.api('/api/projects/proj/brief', { remove: p.brief[0].at });
+    p = (await c.api('/api/projects')).find((x) => x.id === 'proj');
+    assert.equal((p.brief || []).length, 0);
+  } finally { await c.stop(); }
+});
+
+test('리뷰 모드 — 리뷰어가 동료 업무의 diff 를 받고, 우선순위 지적과 판정을 낸다', async () => {
+  const c = await company();
+  try {
+    const t0 = await c.api('/api/request', { text: '작은 수정 [[plan:usagi,rakko]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === t0.id).children?.length, '분배');
+    const review = (await c.state()).tasks.find((x) => x.parent === t0.id && x.assignee === 'rakko');
+    const { r } = await untilReport(c, review.id);
+    const rc = c.calls().filter((x) => x.kind === 'work' && x.engine === 'codex').at(-1);
+    assert.match(rc.prompt, /리뷰 모드 — 동료 업무와 실제 변경\(diff\)[\s\S]*새 파일: usagi\.txt/);
+    assert.match(rc.prompt, /priority: P0 = 머지 막아야 함/);
+    assert.equal(r.structured.verdict, 'needs-fix');
+    assert.deepEqual(r.structured.findings.map((f) => f.priority), ['P1', 'P3'], '우선순위 순');
+    assert.equal(r.structured.findings[0].file, 'usagi.txt');
+  } finally { await c.stop(); }
+});

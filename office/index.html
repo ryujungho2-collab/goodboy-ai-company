@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Good Boy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='3' width='14' height='11' rx='2' fill='%2327AE60'/%3E%3Crect x='4' y='6' width='3' height='3' fill='%23fff'/%3E%3Crect x='9' y='6' width='3' height='3' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="goodboy.css">
+</head>
+<body>
+<!-- 위 얇은 막대 — 제목·상태 요약·데모 표시·언어 -->
+<header id="top">
+  <h1 data-i18n="title">Good Boy</h1>
+  <p id="summary" aria-live="polite"></p>
+  <span id="demo" data-i18n="demo" hidden>데모 데이터</span>
+  <div id="lang" role="group" data-i18n-aria="lang.label" aria-label="언어">
+    <button type="button" data-lang="ko" aria-pressed="false">한국어</button>
+    <button type="button" data-lang="en" aria-pressed="false">EN</button>
+  </div>
+</header>
+
+<main id="main">
+  <!-- 가운데 사무실 — 캔버스 하나에 그린다(office-view.js), 움직임은 office-life.js -->
+  <section id="office-stage">
+    <div id="notice" role="status" hidden></div>
+    <div id="office-box"><canvas id="office-canvas" data-i18n-aria="canvas.label" aria-label="사무실"></canvas></div>
+  </section>
+  <!-- 오른쪽 — 누가 무엇을 하는지 + 살아 움직이는 활동 로그(office-panel.js) -->
+  <aside id="office-side">
+    <div id="lim-mini" title="남은 사용 한도 (5시간·주간 중 적은 쪽)"></div>
+    <nav id="tabs" role="tablist">
+      <button data-tab="order" class="on">💬 지시</button>
+      <button data-tab="projects">📁 프로젝트</button>
+      <button data-tab="reports">📄 보고서 <i id="rep-badge" hidden></i></button>
+      <button data-tab="papers">📚 연구</button>
+      <button data-tab="tasks">🗂️ 업무</button>
+      <button data-tab="team">🐾 직원</button>
+    </nav>
+
+    <section class="pane on" data-pane="order">
+      <label class="lbl">어느 프로젝트?</label>
+      <div class="row"><select id="proj-select"></select><button class="ghost" id="proj-add-quick" title="프로젝트 추가">＋</button></div>
+      <div id="proj-card"></div>
+      <label class="lbl">누구에게?</label>
+      <div id="assignees"></div>
+      <label class="lbl">무엇을?</label>
+      <div id="templates"></div>
+      <form id="boss-form">
+        <div id="compose">
+          <textarea id="boss-text" rows="4" placeholder="예: 로그인 화면 버튼이 안 눌리는 버그 고쳐줘&#10;@ 로 파일 지목 · 스크린샷은 Ctrl+V 로 붙여넣기"></textarea>
+          <ul id="mention" hidden></ul>
+          <div id="attach-strip"></div>
+          <div id="drop-hint">여기에 이미지를 놓으세요</div>
+        </div>
+        <div class="row">
+          <button type="button" class="ghost sm" id="btn-image" title="이미지 첨부 (붙여넣기·끌어놓기도 돼요)">🖼️ 이미지</button>
+          <button type="button" class="ghost sm" id="btn-files" title="프로젝트 파일·폴더 둘러보고 지목하기">📁 파일·폴더</button>
+          <input type="file" id="file-input" accept="image/*" multiple hidden>
+          <span class="sp"></span>
+          <div id="pick" class="pick">
+            <button type="button" id="pick-btn" class="pick-btn" aria-haspopup="menu" aria-expanded="false" title="이번 지시에 쓸 모델 · 추론 강도"></button>
+            <div id="pick-menu" class="pick-menu" role="menu" hidden></div>
+          </div>
+          <button type="submit" class="primary" id="boss-send" title="Ctrl+Enter">지시 보내기</button>
+        </div>
+      </form>
+      <label class="lbl">최근 지시</label>
+      <ul id="recent" class="list"></ul>
+    </section>
+
+    <section class="pane" data-pane="projects">
+      <div class="row"><button class="primary" id="pick-folder">📂 폴더 선택…</button><button class="ghost" id="refresh-proj">새로고침</button></div>
+      <form id="path-form" class="row"><input id="path-input" placeholder="또는 경로 붙여넣기  C:\Users\...\my-app"><button class="ghost">추가</button></form>
+      <div class="panel-filters" role="group" aria-label="등록된 프로젝트 필터">
+        <label class="filter-search">프로젝트 검색<input id="project-search" type="search" placeholder="이름 또는 경로" aria-controls="projects"></label>
+        <label>프로젝트 상태<select id="project-status" aria-controls="projects"><option value="all">전체 상태</option><option value="active">진행 업무 있음</option><option value="dirty">변경 파일 있음</option><option value="missing">폴더 없음</option></select></label>
+        <button type="button" class="ghost sm filter-reset" id="project-reset">초기화</button>
+      </div>
+      <p class="filter-count" id="project-count" role="status" aria-live="polite" aria-atomic="true"></p>
+      <ul id="projects" class="cards"></ul>
+      <label class="lbl">내 PC에서 찾은 프로젝트</label>
+      <ul id="discover" class="list"></ul>
+    </section>
+
+    <section class="pane" data-pane="reports">
+      <div class="seg" id="rep-filter"><button data-f="submitted" class="on">확인 대기</button><button data-f="all">전체</button></div>
+      <ul id="reports" class="list"></ul>
+    </section>
+
+    <section class="pane" data-pane="papers">
+      <div class="flow"><span>🔍 모몽가<br><small>찾기</small></span>→<span>📖 쿠리만쥬<br><small>읽고 정리</small></span>→<span>🌳 평상<br><small>구현 회의</small></span>→<span>🛠️ 하치와레<br><small>구현</small></span>→<span>🔬 랏코<br><small>재현 검증</small></span></div>
+      <form id="paper-form">
+        <label class="lbl">어떤 논문?</label>
+        <div class="row"><input id="paper-q" placeholder="arXiv 주소·번호, DOI, PDF 주소, 또는 제목·주제"><button type="button" class="ghost sm" id="paper-pdf-btn">📄 PDF</button></div>
+        <input type="file" id="paper-pdf" accept="application/pdf" hidden>
+        <div id="paper-file" class="hint"></div>
+        <label class="lbl">구현할 프로젝트 <small>(비우면 읽고 정리만)</small></label>
+        <select id="paper-proj"></select>
+        <label class="lbl">무엇을 구현할까?</label>
+        <textarea id="paper-goal" rows="3" placeholder="예: 이 논문의 attention 방식을 우리 모델에 넣고, 논문 표 2 결과를 재현해 줘"></textarea>
+        <div class="row end"><button class="primary" id="paper-go">연구 시작</button></div>
+      </form>
+      <label class="lbl">논문함</label>
+      <ul id="papers" class="cards"></ul>
+    </section>
+
+    <section class="pane" data-pane="tasks">
+      <div class="panel-filters" role="group" aria-label="업무 필터">
+        <label class="filter-search">업무 검색<input id="task-search" type="search" placeholder="업무 번호, 제목 또는 담당자" aria-controls="tasks"></label>
+        <label>업무 상태<select id="task-status" aria-controls="tasks"><option value="all">전체 상태</option><option value="todo">할 일</option><option value="doing">진행 중</option><option value="waiting">순서 대기</option><option value="review">보고 대기</option><option value="blocked">막힘</option><option value="done">완료</option><option value="canceled">취소됨</option></select></label>
+        <label>프로젝트<select id="task-project" aria-controls="tasks"><option value="all">전체 프로젝트</option></select></label>
+        <button type="button" class="ghost sm filter-reset" id="task-reset">초기화</button>
+      </div>
+      <p class="filter-count" id="task-count" role="status" aria-live="polite" aria-atomic="true"></p>
+      <ul id="tasks" class="list"></ul>
+      <button type="button" class="ghost task-more" id="task-more" hidden>업무 더 보기</button>
+    </section>
+
+    <section class="pane" data-pane="team">
+      <h2>📊 성적표 <small>모델·역할을 데이터로 고르기</small></h2>
+      <div id="scorecard"></div>
+      <h2><span data-i18n="side.people">직원들</span> <small id="office-count"></small></h2>
+      <p class="o-hint" data-i18n="side.hint"></p>
+      <ul id="office-people"></ul>
+      <h2>모델 · 추론 <small>비우면 역할 기본값</small></h2>
+      <p class="o-hint">직원마다 쓸 모델과 추론 정도를 정해요. 다음에 시작하는 일부터 적용돼요.</p>
+      <div id="model-cfg"></div>
+      <datalist id="models-claude"><option value="claude-fable-5-2"><option value="claude-opus-5-5"><option value="claude-sonnet-5-5"><option value="claude-haiku-5-5"><option value="opus"><option value="sonnet"><option value="haiku"></datalist>
+      <datalist id="models-gemini"><option value="gemini-3.8-flash"><option value="gemini-3.5-flash"><option value="gemini-flash-lite-latest"></datalist>
+      <datalist id="models-prospero"></datalist>
+      <datalist id="models-codex"><option value="gpt-6.2-sol"><option value="gpt-6.2-astra"><option value="gpt-6.1-terra"><option value="gpt-6-luna"></datalist>
+      <h2><span data-i18n="side.log">활동 로그</span> <small class="o-live">● LIVE</small></h2>
+      <ol id="office-log"></ol>
+    </section>
+    <div id="toast" hidden></div>
+  </aside>
+</main>
+
+<script src="i18n.js"></script>
+<script src="speech.js"></script>
+<script src="office-world.js"></script>
+<script src="office-atlas.js"></script>
+<script src="office-path.js"></script>
+<script src="office-life.js"></script>
+<script src="office-panel.js"></script>
+<script src="office-view.js"></script>
+<dialog id="rep-dlg">
+  <div class="dlg-head"><span id="rep-who"></span><h3 id="rep-title"></h3><span id="rep-status"></span><button type="button" class="x" id="rep-x" aria-label="닫기">×</button></div>
+  <p id="rep-meta"></p>
+  <div id="rep-scroll">
+    <p id="rep-greet" class="voice"></p>
+    <div id="rep-headline"></div>
+    <div id="rep-sections"></div>
+    <pre id="rep-body"></pre>
+    <div id="rep-files"></div>
+    <div id="rep-diff-wrap" hidden><pre id="rep-diff"></pre><small id="rep-diff-note" class="hint"></small></div>
+    <p id="rep-close" class="voice"></p>
+    <div id="rep-thread"></div>
+  </div>
+  <form id="rep-ask" class="row"><input id="rep-q" placeholder="💬 이 보고서에 대해 물어보기 (반려하지 않고 답장을 받아요)"><button class="ghost">질문</button></form>
+  <form id="rep-fb" class="row"><input id="rep-fb-t" placeholder="📝 피드백 (예: 보고서는 결론부터 3줄로, 추측은 빼고) — 이 직원이 앞으로 기억해요"><button type="submit" class="ghost" title="기록하고 직원이 앞으로 기억해요">기억시키기</button><button type="button" class="ghost" id="rep-rewrite" title="일은 다시 하지 않고 보고서만 피드백대로 다시 써요">보고서 다시 쓰기</button></form>
+  <form id="rep-follow" class="row"><input id="rep-f" placeholder="➡️ 이어서 시킬 일 (같은 직원이 방금 대화를 이어서 해요)"><button class="ghost">이어서 시키기</button></form>
+  <div id="rep-actions">
+    <textarea id="rep-comment" rows="2" placeholder="반려할 때: 무엇을 다시 해 달라고 할지 적어 주세요"></textarea>
+    <div class="rep-btns">
+      <button type="button" id="rep-open" class="ghost">📂 폴더</button>
+      <label class="fresh" title="체크하면 지난 대화를 잇지 않고 처음부터 다시 탐색해요 (토큰이 더 들어요)"><input type="checkbox" id="rep-fresh"> 새 세션으로</label>
+      <span class="sp"></span>
+      <button type="button" data-act="reject" class="ghost">반려</button>
+      <button type="button" data-act="redo" class="ghost">반려하고 다시 시키기</button>
+      <button type="button" data-act="commit" class="ghost commit">승인하고 커밋</button>
+      <button type="button" data-act="approve" class="primary">승인 👍</button>
+    </div>
+    <p id="rep-explain"></p>
+  </div>
+</dialog>
+<dialog id="sess-dlg">
+  <div class="dlg-head"><span id="sess-who"></span><h3 id="sess-title"></h3><span id="sess-live" class="pill" hidden>● 일하는 중</span><button type="button" class="x" id="sess-x" aria-label="닫기">×</button></div>
+  <div id="sess-list"></div>
+  <p id="sess-meta"></p>
+  <div id="sess-log"></div>
+  <div class="rep-btns"><small class="hint" id="sess-hint"></small><span class="sp"></span>
+    <button type="button" class="ghost" id="sess-copy" title="직접 터미널에서 열 명령을 복사해요">명령 복사</button>
+    <button type="button" class="ghost" id="sess-fork" hidden title="원래 세션을 건드리지 않고 복사본으로 따로 대화해요 (Prospero 의 side chat)">🌿 곁대화(포크)</button>
+    <button type="button" class="primary" id="sess-term">💬 터미널에서 이어서 대화</button></div>
+</dialog>
+<dialog id="fb-dlg">
+  <div class="dlg-head"><h3>📁 <span id="fb-proj"></span></h3><button class="x" id="fb-close" aria-label="닫기">×</button></div>
+  <div id="fb-crumbs"></div>
+  <div id="fb-body"><ul id="fb-list"></ul><div id="fb-preview"><p class="empty">파일을 누르면 미리 볼 수 있어요</p></div></div>
+  <div class="rep-btns"><small class="hint" id="fb-count">체크한 파일·폴더를 직원에게 보여 줘요</small><span class="sp"></span>
+    <button class="ghost" id="fb-here">이 폴더 지목</button><button class="primary" id="fb-add">선택 추가</button></div>
+</dialog>
+<dialog id="paper-dlg">
+  <div class="dlg-head"><span class="pd-who">📖 쿠리만쥬</span><h3 id="pd-title"></h3><span id="pd-status"></span><button type="button" class="x" id="pd-x" aria-label="닫기">×</button></div>
+  <p id="pd-meta"></p>
+  <div id="pd-scroll"><div id="pd-notes"></div><div id="pd-thread"></div></div>
+  <form id="pd-ask" class="row"><input id="pd-q" placeholder="💬 쿠리만쥬에게 이 논문에 대해 물어보기 (예: 식 3 이 무슨 뜻이야?)"><button class="ghost">질문</button></form>
+  <div id="pd-impl" class="row"><select id="pd-proj"></select><input id="pd-goal" placeholder="무엇을 구현할지"><button type="button" class="primary" id="pd-go">구현 시작</button></div>
+</dialog>
+<script src="company-panel.js"></script>
+<script src="papers-panel.js"></script>
+</body>
+</html>
