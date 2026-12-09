@@ -53,7 +53,7 @@ async function company({ limits = null, config = {}, env: extraEnv = {} } = {}) 
     server.kill(); await sleep(200);
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   };
-  return { api, state, task, waitFor, calls, stop, proj, data };
+  return { api, state, task, waitFor, calls, stop, proj, data, env };
 }
 // 보고 대기가 될 때까지 기다렸다가 업무와 보고서를 돌려준다
 async function untilReport(c, id) {
@@ -579,4 +579,65 @@ test('공유 기억 — 모든 엔진(Claude·Codex·Gemini)이 기억 도구를
     await c.api('/api/memory/' + m.items[0].id, {}, 'DELETE');
     assert.equal((await c.api('/api/memory?project=proj')).items.length, 0, '사장님이 지울 수 있다');
   } finally { await c.stop(); }
+});
+
+// 회사 MCP(stdio)에 직접 붙어 도구를 부른다 — 직원 CLI 가 하는 것과 같은 JSON-RPC
+function mcp(env) {
+  const child = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'office-mcp.mjs')], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  let buf = '', id = 0; const wait = new Map();
+  child.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); wait.get(m.id)?.(m); } });
+  const rpc = (method, params = {}) => new Promise((r) => { wait.set(++id, r); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  return { rpc, tool: async (name, args = {}) => (await rpc('tools/call', { name, arguments: args })).result, close: () => child.kill() };
+}
+
+test('업무 순서 — 앞 업무가 끝나야 뒤 업무가 시작되고, 앞 업무 결과를 인계받는다', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '순서 일 [[plan:usagi,kongi]] [[after:1:0]] [[subslow:1500]]', to: 'chiikawa', project: 'proj' });
+    const [first, second] = await c.waitFor((s) => { const k = s.tasks.filter((x) => x.parent === t.id); return k.length === 2 && k; }, '분배');
+    const u = first.assignee === 'usagi' ? first : second, k = first.assignee === 'kongi' ? first : second;
+    assert.deepEqual((await c.task(k.id)).deps, [u.id], '콩이 업무는 우사기 업무 다음');
+    await c.waitFor((s) => s.tasks.find((x) => x.id === u.id).status === 'doing', '우사기 시작');
+    assert.equal((await c.task(k.id)).status, 'waiting', '앞 업무가 하는 동안 뒤 업무는 대기');
+    await untilReport(c, u.id);
+    await untilReport(c, k.id);
+    const kc = c.calls().find((x) => x.kind === 'work' && x.prompt.includes(`[${k.id}] 가짜 업무 kongi`));
+    assert.ok(kc.prompt.includes('선행 업무 인계') && kc.prompt.slice(kc.prompt.indexOf('선행 업무 인계')).includes(u.id), '뒤 업무 지시에 앞 업무 인계');
+    const uDone = c.calls().find((x) => x.kind === 'work' && x.prompt.includes(`[${u.id}] 가짜 업무 usagi`)).at;
+    assert.ok(kc.at > uDone + 1400, '뒤 업무는 앞 업무(1.5초 걸림)가 끝난 뒤에 시작');
+    const ev = (await c.state()).events.find((e) => e.type === 'handoff');
+    assert.equal(ev?.agent, 'usagi'); assert.equal(ev?.to, 'kongi');
+  } finally { await c.stop(); }
+});
+
+test('사내 메신저 — 직원끼리 메시지를 주고받고, 동료에게 물으면 그 동료 엔진이 답한다', async () => {
+  const c = await company({ env: { GB_MEMORY_NO_EMBED: '1' } });
+  const hachi = mcp({ ...c.env, GB_AGENT: 'hachiware', GB_PROJECT: 'proj' });
+  try {
+    const t = await c.api('/api/request', { text: '일', to: 'hachiware', project: 'proj', run: false });
+    const asker = mcp({ ...c.env, GB_AGENT: 'hachiware', GB_PROJECT: 'proj', GB_TASK: t.id });
+    const usagi = mcp({ ...c.env, GB_AGENT: 'usagi', GB_PROJECT: 'proj' });
+    try {
+      const names = (await asker.rpc('tools/list')).result.tools.map((x) => x.name);
+      for (const n of ['team_status', 'team_send', 'team_inbox', 'team_ask', 'memory_search']) assert.ok(names.includes(n), n);
+      assert.match((await asker.tool('team_status')).content[0].text, /kurimanju/);
+      assert.match((await asker.tool('team_send', { to: 'usagi', text: 'api.js 의 응답 모양을 바꿨어, 화면 쪽 확인해 줘' })).content[0].text, /보냈어요/);
+      assert.match((await usagi.tool('team_inbox')).content[0].text, /하치와레 → 우사기: api\.js 의 응답 모양/);
+      assert.match((await usagi.tool('team_inbox')).content[0].text, /새 메시지가 없어요/, '한 번 읽으면 읽음');
+      assert.ok((await asker.tool('team_send', { to: 'usagi', text: 'token = abcdefghij123' })).isError, '비밀은 못 보냄');
+      const ans = (await asker.tool('team_ask', { to: 'kurimanju', question: '이 논문 식 3 의 정규화는 L2 야 L1 이야?' })).content[0].text;
+      assert.match(ans, /쿠리만쥬의 답:[\s\S]*가짜 상담 답/);
+      const cc = c.calls().find((x) => x.kind === 'consult');
+      assert.equal(cc.engine, 'claude'); assert.equal(cc.readOnly, true); assert.equal(cc.memory, true, '상담 세션도 회사 도구는 받되 다시 묻기는 없음');
+      const msgs = (await c.api('/api/team')).messages;
+      assert.deepEqual(msgs.map((m) => m.kind), ['dm', 'ask', 'answer']);
+      assert.equal(msgs[2].from, 'kurimanju'); assert.equal(msgs[2].to, 'hachiware');
+      assert.equal((await c.task(t.id)).asks, 1);
+      // 업무를 시작할 때 안 읽은 메시지는 지시에 붙는다
+      await c.api('/api/team', { to: 'kongi', text: '콩이야, README 오타는 이미 고쳤어' });
+      const k = await c.api('/api/request', { text: '작은 일', to: 'kongi', project: 'proj' });
+      await untilReport(c, k.id);
+      assert.match(c.calls().filter((x) => x.kind === 'work').at(-1).prompt, /사장님 → 콩이: 콩이야, README 오타는 이미 고쳤어/);
+    } finally { asker.close(); usagi.close(); }
+  } finally { hachi.close(); await c.stop(); }
 });

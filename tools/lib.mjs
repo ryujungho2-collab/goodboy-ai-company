@@ -244,6 +244,36 @@ export function launchWorker(args, logName) {
   const log = path.join(DATA, 'logs', logName || `${args[0]}.worker.log`);
   spawn(process.execPath, [path.join(ROOT, 'tools', 'launch.mjs'), log, ...args], { cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true }).unref();
 }
+// 업무 순서(의존 관계) — deps 의 업무가 모두 끝나면(보고 대기·완료) 기다리던 업무를 띄운다.
+// 끝난 업무의 워커와 서버(주기 점검)가 함께 부른다. 회사 잠금 안에서 상태를 바꿔 두 번 띄우지 않는다.
+// 선행 업무가 막히거나 취소되면 띄우지 않고 기다림 사유만 적어 둔다 (사장님이 ↻ 다시 하거나 정리).
+export function launchReady() {
+  const DONE = ['review', 'done'];
+  const go = withLock(() => {
+    const tasks = getTasks(), out = [];
+    for (const t of tasks) {
+      if (t.status !== 'waiting' || !t.waitDeps || !t.deps?.length) continue;
+      const deps = t.deps.map((d) => tasks.find((x) => x.id === d)).filter(Boolean);
+      const stuck = deps.filter((d) => ['blocked', 'canceled'].includes(d.status));
+      if (stuck.length) {
+        const note = `선행 업무 ${stuck.map((d) => d.id).join(', ')} 이(가) ${stuck.some((d) => d.status === 'blocked') ? '막혀서' : '취소돼서'} 기다리는 중 — 선행 업무를 ↻ 다시 하거나 이 업무를 바로 시작하세요`;
+        if (t.note !== note) { t.note = note; t.updatedAt = now(); }
+        continue;
+      }
+      if (!deps.every((d) => DONE.includes(d.status))) continue;
+      Object.assign(t, { status: 'todo', waitDeps: undefined, note: '', updatedAt: now() });
+      out.push({ t, deps });
+    }
+    if (out.length) writeJSON(FILES.tasks, tasks);
+    return out;
+  });
+  for (const { t, deps } of go) {
+    for (const d of deps) logEvent(d.assignee, 'handoff', `${d.id} → ${t.id} 인계: ${t.title}`, { to: t.assignee, task: t.id, from_task: d.id });
+    launchWorker([t.id]);
+  }
+  return go.map(({ t }) => t.id);
+}
+
 // 진행 중인데 프로세스가 사라진 업무 → 막힘 (서버 재시작·PC 재부팅 등)
 export function reapDeadTasks() {
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };

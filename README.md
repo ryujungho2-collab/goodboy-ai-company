@@ -90,7 +90,7 @@ Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁
 - 연결: 워커가 직원마다 자동으로 붙입니다 (Claude `--mcp-config`, Codex `-c mcp_servers.memory.*`,
   Gemini 직원 전용 `GEMINI_CLI_HOME`). 사용자의 전역 CLI 설정은 건드리지 않습니다. 로컬 직원(Prospero)은 MCP 가 없어 빠집니다.
 - 안전: 키·토큰·비밀번호처럼 보이는 내용은 저장을 거부합니다.
-- 내 Claude Code 창에서도 쓰기: `claude mcp add goodboy-memory -- node <프로젝트>/tools/memory-mcp.mjs`
+- 내 Claude Code 창에서도 쓰기: `claude mcp add goodboy-office -- node <프로젝트>/tools/office-mcp.mjs`
 
 | 설정 (`company/config.json`) | 기본 | 뜻 |
 |---|---|---|

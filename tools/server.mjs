@@ -5,12 +5,13 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, ROSTER, nameOf, getTasks, getAgents, getEvents, getConfig, getReports, addTask, updateTask, updateReport,
-         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf } from './lib.mjs';
+         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf, launchReady } from './lib.mjs';
 import { cachedInfo, discover, pickFolder, openFolder } from './projects.mjs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { tree, search, preview, saveAttachment, attachmentPath, IMG } from './files.mjs';
 import { allLimits, engineKey, leftOf } from './limits.mjs';
 import { addMemory, searchMemory, recentMemory, forgetMemory, memoryStats } from './memory.mjs';
+import { sendMessage, recentMessages } from './team.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
 const WEB = path.join(ROOT, 'office');
@@ -105,6 +106,14 @@ http.createServer(async (req, res) => {
       return send(res, 200, p);
     }
     if (req.method === 'POST' && url.pathname === '/api/pick-folder') return send(res, 200, { path: await pickFolder() });
+    // 사내 메신저 — 직원끼리 주고받은 메시지·질문·답 보기, 사장님이 직원(또는 전체)에게 메시지 보내기
+    if (req.method === 'GET' && url.pathname === '/api/team') {
+      return send(res, 200, { messages: recentMessages({ limit: Number(url.searchParams.get('limit')) || 120, agent: url.searchParams.get('agent') || null }) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/team') {
+      const { to = 'all', text = '' } = await body(req);
+      try { return send(res, 200, { id: sendMessage({ from: 'boss', to, text }) }); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
     // 공유 기억 — 보기·찾기(q)·사장님이 남기기·지우기. project 를 주면 그 프로젝트 + 회사 전체, all=1 이면 전부
     if (req.method === 'GET' && url.pathname === '/api/memory') {
       const q = url.searchParams.get('q') || '', project = url.searchParams.get('project') || null, all = url.searchParams.get('all') === '1';
@@ -327,9 +336,10 @@ http.createServer(async (req, res) => {
     pm = url.pathname.match(/^\/api\/task\/(T-\d+)\/run$/);
     if (req.method === 'POST' && pm) {
       const t = getTasks().find((x) => x.id === pm[1]); if (!t) return send(res, 404, { error: '업무 없음' });
-      if (['doing', 'waiting'].includes(t.status)) return send(res, 409, { error: '이미 진행 중이에요' });
+      if (t.status === 'doing' || (t.status === 'waiting' && !t.waitDeps)) return send(res, 409, { error: '이미 진행 중이에요' });
       const { fresh = false } = await body(req);
       if (fresh) updateTask(t.id, { freshSession: true });
+      if (t.waitDeps) updateTask(t.id, { waitDeps: undefined, status: 'todo', note: '사장님이 순서를 기다리지 않고 바로 시작' });   // 순서 대기 업무를 바로 시작
       startWorker(t.id);
       return send(res, 200, { ok: true });
     }
@@ -447,3 +457,5 @@ http.createServer(async (req, res) => {
     send(res, 404, { error: 'not found' });
   } catch (e) { send(res, 500, { error: e.message }); }
 }).listen(PORT, '127.0.0.1', () => console.log(`Good Boy office → http://localhost:${PORT}`));
+// 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
+setInterval(() => { try { launchReady(); } catch {} }, 5000);

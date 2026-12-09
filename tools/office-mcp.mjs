@@ -1,13 +1,18 @@
 #!/usr/bin/env node
-// 회사 공유 기억 MCP 서버 (stdio) — Claude Code · Codex · Gemini CLI 가 같은 도구로 같은 기억을 쓴다.
-// 워커가 직원마다 붙여 준다. 누가·어느 프로젝트·어느 업무에서 남겼는지는 환경 변수로 받는다:
-//   GB_AGENT(직원 id) · GB_PROJECT(프로젝트 id) · GB_TASK(업무 id) · GB_DATA(회사 폴더, 테스트용)
-// 직접 붙이기(예: 사장님의 Claude Code 창): claude mcp add goodboy-memory -- node <이 파일 경로>
+// 회사 MCP 서버 (stdio) — Claude Code · Codex · Gemini CLI 직원이 같은 도구로 같은 회사를 쓴다.
+//   공유 기억: memory_search · memory_add · memory_recent   (tools/memory.mjs)
+//   사내 메신저: team_status · team_send · team_inbox · team_ask   (tools/team.mjs)
+// 워커가 직원마다 붙여 준다. 누가·어느 프로젝트·어느 업무인지는 환경 변수로 받는다:
+//   GB_AGENT(직원 id) · GB_PROJECT(프로젝트 id) · GB_TASK(업무 id) · GB_DATA(회사 폴더) · GB_CONSULT=1(상담 세션 — 다시 묻기 금지)
+// 직접 붙이기(예: 사장님의 Claude Code 창): claude mcp add goodboy-office -- node <이 파일 경로>  (GB_AGENT 없이 = 사장님)
 import readline from 'node:readline';
 import { addMemory, searchMemory, recentMemory } from './memory.mjs';
+import { sendMessage, inbox, teamStatus, ask, fmtMessages } from './team.mjs';
 import { logEvent, nameOf } from './lib.mjs';
 
 const AGENT = process.env.GB_AGENT || null, PROJECT = process.env.GB_PROJECT || null, TASK = process.env.GB_TASK || null;
+const CONSULT = process.env.GB_CONSULT === '1';
+const ME = AGENT || 'boss';
 const fmt = (rows) => rows.length
   ? rows.map((m) => `#${m.id} ${m.text}  — ${m.agent ? nameOf(m.agent) : '사장님'}${m.project ? ` · ${m.project}` : ' · 회사 전체'} · ${m.at.slice(0, 10)}`).join('\n')
   : '관련 기억이 없어요.';
@@ -21,6 +26,14 @@ const TOOLS = [
       company_wide: { type: 'boolean', description: 'true 면 이 프로젝트가 아니라 회사 전체 기억으로' } }, required: ['text'] } },
   { name: 'memory_recent', description: '최근에 남겨진 공유 기억을 본다 (이 프로젝트 + 회사 전체).',
     inputSchema: { type: 'object', properties: { limit: { type: 'number', description: '최대 개수 (기본 10)' } } } },
+  { name: 'team_status', description: '지금 회사 동료들이 각각 무슨 일을 하는지 본다 (직원 id·이름·역할·엔진·현재 업무). 누구에게 묻거나 알릴지 정할 때 써.',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'team_send', description: '동료에게(또는 to="all" 로 전체에게) 메시지를 보낸다. 기다리지 않는다. 쓰임: 내가 바꾼 것이 동료 일에 영향을 줄 때 알리기, 인계 메모, 겹치는 일 조율. 답이 꼭 필요하면 team_ask 를 써.',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', description: '받는 직원 id (team_status 참고) 또는 all' }, text: { type: 'string', description: '메시지 (짧고 구체적으로)' } }, required: ['to', 'text'] } },
+  { name: 'team_inbox', description: '나에게 온 안 읽은 메시지와 동료의 답을 본다. 큰 단계를 끝낼 때마다 한 번씩 확인해.',
+    inputSchema: { type: 'object', properties: {} } },
+  ...(CONSULT ? [] : [{ name: 'team_ask', description: '동료에게 질문하고 답을 기다린다 (몇 분 걸릴 수 있다). 그 동료의 전문성이 꼭 필요할 때만: 예) 엔지니어가 논문 수식 해석을 쿠리만쥬에게, 프론트엔드가 디자인 의도를 시사에게, 아무나 리뷰 관점을 랏코에게. 업무당 최대 3번. 동료는 읽기만 하고 파일을 고치지 않는다.',
+    inputSchema: { type: 'object', properties: { to: { type: 'string', description: '물어볼 직원 id (team_status 참고)' }, question: { type: 'string', description: '질문 — 동료가 맥락 없이도 답할 수 있게 상황·파일·선택지를 포함해서' } }, required: ['to', 'question'] } }]),
 ];
 
 async function call(name, a = {}) {
@@ -35,6 +48,14 @@ async function call(name, a = {}) {
     return r.duplicate ? `이미 같은 기억이 있어요 (#${r.id}).` : `남겼어요 (#${r.id}).`;
   }
   if (name === 'memory_recent') return fmt(recentMemory({ project: PROJECT, limit: a.limit || 10 }));
+  if (name === 'team_status') return `${teamStatus()}\n(나: ${AGENT || '사장님'})`;
+  if (name === 'team_send') { const id = sendMessage({ from: ME, to: String(a.to || ''), text: a.text, task: TASK }); return `보냈어요 (#${id} → ${a.to === 'all' ? '모두' : nameOf(a.to)}).`; }
+  if (name === 'team_inbox') { const rows = inbox(ME); return rows.length ? fmtMessages(rows) : '새 메시지가 없어요.'; }
+  if (name === 'team_ask' && !CONSULT) {
+    if (!AGENT) throw new Error('team_ask 는 직원 업무 안에서만 쓸 수 있어요');
+    const ans = await ask({ from: AGENT, to: String(a.to || ''), question: a.question, task: TASK });
+    return `${nameOf(a.to)}의 답:\n${ans}`;
+  }
   throw new Error(`모르는 도구: ${name}`);
 }
 
@@ -49,8 +70,8 @@ async function handle(line) {
   if (id === undefined) return;   // 알림(notifications/*)엔 답하지 않는다
   try {
     if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion || '2025-06-18',
-      capabilities: { tools: {} }, serverInfo: { name: 'goodboy-memory', version: '1.0.0' },
-      instructions: '회사 "Good Boy" 의 공유 기억. 일을 시작할 때 memory_search 로 동료들이 알아낸 것을 먼저 찾고, 동료에게 쓸모 있는 사실을 알게 되면 memory_add 로 남겨라.' } });
+      capabilities: { tools: {} }, serverInfo: { name: 'goodboy-office', version: '2.0.0' },
+      instructions: '회사 "Good Boy" 의 공유 기억과 사내 메신저. 일을 시작할 때 memory_search 로 동료들이 알아낸 것을 찾고, team_inbox 로 온 메시지를 확인해라. 동료 전문성이 꼭 필요하면 team_ask, 동료에게 알릴 일은 team_send.' } });
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} });
     if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     if (method === 'tools/call') {

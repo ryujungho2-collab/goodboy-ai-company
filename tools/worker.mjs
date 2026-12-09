@@ -8,11 +8,12 @@ import os from 'node:os';
 import { spawn, execSync, execFileSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { ROOT, DATA, ROSTER, VOICE, voiceMsg, nameOf, getAgents, withLock, getTask, getTasks, updateTask, addTask, setAgent, logEvent, addReport, getReports, updateReport, launchWorker, getProject, getPaper, updatePaper, PAPERS_DIR,
-         getConfig, saveConfig, agentModel, agentEffort, validModel, validEffort, addProjectBrief } from './lib.mjs';
+         getConfig, saveConfig, agentModel, agentEffort, validModel, validEffort, addProjectBrief, launchReady } from './lib.mjs';
 import { snapshot, changesSince, projectInfo } from './projects.mjs';
 import { ATTACH } from './files.mjs';
 import { parseQuery, arxivById, arxivSearch, doiMeta, downloadPdf, savePdf, extractText } from './papers.mjs';
 import { addMemory } from './memory.mjs';
+import { inbox, fmtMessages, getMessage, sendMessage } from './team.mjs';
 import { addGeminiUsage, markGeminiExhausted, geminiExhausted, allLimits, engineKey, exhaustedEngines } from './limits.mjs';
 
 // node tools/worker.mjs <업무ID>                                  — 담당자가 일한다
@@ -236,6 +237,32 @@ const criteriaText = () => (task.criteria?.length
   ? `\n완료 기준 (보고서 criteria 에 하나씩 충족 여부와 근거를 적어):\n${task.criteria.map((c) => `- ${c}`).join('\n')}\n`
   : '\n완료 기준이 따로 없으면 지시에서 확인 가능한 완료 기준 1~3개를 스스로 정해서 보고서 criteria 에 적어.\n');
 
+// 일을 시작할 때 나에게 와 있던 메시지 (읽음 처리) — 도구 없는 엔진(Prospero)도 지시로는 받는다
+function inboxText() {
+  let rows = []; try { rows = inbox(who); } catch {}
+  return rows.length ? `
+동료·사장님이 보낸 메시지 (참고해서 일해):
+${fmtMessages(rows)}
+` : '';
+}
+// 선행 업무 인계 — 이 업무가 기다린 업무들의 결과 (한 일·바뀐 파일·남은 일)
+function handoffText() {
+  const deps = (task.deps || []).map(getTask).filter(Boolean);
+  if (!deps.length) return '';
+  const reps = getReports();
+  const rows = deps.map((d) => {
+    const r = reps.find((x) => x.id === d.report), sr = r?.structured;
+    const files = (r?.changes || []).filter((c) => c.kind !== 'reverted').slice(0, 15).map((c) => c.file).join(', ');
+    return `- [${d.id}] ${nameOf(d.assignee)}: ${d.title} → ${sr?.headline || d.note || d.status}${sr?.did?.length ? `
+  한 일: ${sr.did.join(' / ')}` : ''}${files ? `
+  바뀐 파일: ${files}` : ''}${sr?.next?.length ? `
+  남긴 다음 일: ${sr.next.join(' / ')}` : ''}`;
+  });
+  return `
+선행 업무 인계 (이 업무는 아래 업무가 끝난 뒤 이어서 하는 거야. 결과 위에서 이어가고, 다시 하지 마):
+${rows.join('\n')}
+`;
+}
 function workPrompt() {
   return `너는 회사 "Good Boy"의 ${R.name}(${R.role})야. ${R.brief}
 ${RO ? '이번 일은 읽기 전용이야. 파일을 고치지 말고 읽고 분석만 해.\n' : ''}
@@ -245,7 +272,7 @@ ${context()}${briefText()}
 ${task.desc && task.desc !== task.title ? task.desc : ''}
 ${task.feedback ? `\n사장님/팀장의 수정 요청: ${task.feedback}\n` : ''}${criteriaText()}${task.from === 'boss' || task.followOf ? recentContext() : ''}${isReviewTask() ? reviewDiff() + REVIEW_RULES : ''}
 ${attachments()}
-${memoryOn() ? MEMORY_RULES : ''}${RULES}
+${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${RULES}
 ${voiceRule(who)}`;
 }
 // 지난 세션에 이어 보낼 짧은 지시 — 프로젝트 설명·첨부는 세션에 이미 있다
@@ -322,13 +349,14 @@ ${tr ? '회의에서 나온 의견을 반영해서' : '프로젝트를 필요한
 - 한두 파일로 끝나는 자잘한 일(오타·문구·설정값·작은 버그·짧은 문서)은 쪼개지 말고 kongi 한 명에게 1개로 맡겨.
 - 일이 작으면 업무는 1개. 여러 명이 필요한 건 서로 다른 전문성이 정말 필요할 때만.
 - 같은 파일을 두 명이 동시에 고치지 않게 나눠.
+- 순서가 있으면 after 에 먼저 끝나야 하는 업무의 번호(tasks 배열의 0부터 세는 위치)를 적어. 예) 디자인(0) → 구현(1): 구현의 after = [0]. 뒤 업무는 앞 업무의 결과(한 일·바뀐 파일)를 인계받아 시작해. 서로 상관없는 업무는 after 없이 동시에.
 - rakko 리뷰는 여러 파일을 바꾸거나 보안·데이터처럼 위험한 변경일 때만 마지막에 넣어. 작은 수정엔 넣지 마.
 - 업무 하나는 한 사람이 한 세션(20~30분)에 끝낼 크기로. 목표가 크면 이번엔 첫 단계만 맡기고, 남은 단계는 summary 에 적어.
 - 업무마다 done_when (확인 가능한 완료 기준 1~3개: 무엇을 실행하면 무엇이 보여야 하는지)을 꼭 적어.
 - 먼저 goal 에 사장님이 진짜 원하는 결과를 한 문장으로 다시 적어. 앞 지시를 정정하는 말이면 그 정정을 반영해.
 - 지시가 모호해서 잘못 짚으면 일이 크게 낭비될 때만, 분배하지 말고 질문해: {"goal":"…","ask":"사장님께 물을 질문 하나","options":["선택지 A","선택지 B"]}. 작은 모호함은 합리적으로 정하고 진행해.
 반드시 아래 JSON 만 출력해 (설명 문장 없이):
-{"goal":"사장님이 원하는 결과 한 문장","summary":"사장님께 드릴 한두 문장 계획 (치이카와 말투: 소심하고 말끝을 …로 흐림, 내용은 또렷하게)",${tr ? '"decisions":["회의에서 정한 것 2~5개"],' : ''}"tasks":[{"to":"hachiware","title":"짧은 제목","desc":"구체적인 할 일","done_when":["완료 기준"]}]}`;
+{"goal":"사장님이 원하는 결과 한 문장","summary":"사장님께 드릴 한두 문장 계획 (치이카와 말투: 소심하고 말끝을 …로 흐림, 내용은 또렷하게)",${tr ? '"decisions":["회의에서 정한 것 2~5개"],' : ''}"tasks":[{"to":"hachiware","title":"짧은 제목","desc":"구체적인 할 일","done_when":["완료 기준"],"after":[]}]}`;
 }
 
 // ---------- 엔진 실행 ----------
@@ -376,28 +404,33 @@ const FAKE = process.env.GB_FAKE_ENGINE === '1';
 const launch = (bin, args, opts) => FAKE
   ? spawn(process.execPath, [path.join(ROOT, 'tools', 'fake-engine.mjs'), engine, ...args], { cwd: opts.cwd, stdio: opts.stdio, windowsHide: true, env: opts.env })
   : spawn(bin, args, opts);
-// ---------- 공유 기억 (MCP) ----------
-// 모든 엔진(Claude·Codex·Gemini)에 같은 기억 도구(tools/memory-mcp.mjs)를 붙인다. Prospero 는 MCP 를 못 써서 빠진다.
-// 누가·어느 프로젝트·어느 업무인지는 환경 변수로 넘겨 기억에 작성자가 남는다. config.json 의 memory: false 면 끈다.
+// ---------- 회사 MCP (공유 기억 + 사내 메신저) ----------
+// 모든 엔진(Claude·Codex·Gemini)에 같은 회사 도구(tools/office-mcp.mjs)를 붙인다. Prospero 는 MCP 를 못 써서 빠진다.
+// 누가·어느 프로젝트·어느 업무인지는 환경 변수로 넘긴다. config.json 의 memory: false 면 끈다.
+// team_ask 는 동료 세션이 답할 때까지 몇 분 기다리므로 도구 시간 제한을 넉넉히 준다 (기본 60~100초라 모자람).
 const memoryOn = () => engine !== 'prospero' && getConfig().memory !== false;
-const MEM_TOOLS = ['memory_search', 'memory_add', 'memory_recent'];
+const CONSULT_MODE = !!flag('--consult');
+const OFFICE_TOOLS = ['memory_search', 'memory_add', 'memory_recent', 'team_status', 'team_send', 'team_inbox', ...(CONSULT_MODE ? [] : ['team_ask'])];
+const TOOL_TIMEOUT_SEC = () => (Number(getConfig().teamAskTimeoutMin || 6) + 1) * 60;
 function memoryServer() {
-  return { command: process.execPath, args: ['--no-warnings', path.join(ROOT, 'tools', 'memory-mcp.mjs')],
-    env: { GB_AGENT: who, GB_PROJECT: project?.id || '', GB_TASK: task.id, GB_DATA: DATA } };
+  return { command: process.execPath, args: ['--no-warnings', path.join(ROOT, 'tools', 'office-mcp.mjs')],
+    env: { GB_AGENT: who, GB_PROJECT: project?.id || '', GB_TASK: task.id, GB_DATA: DATA, ...(CONSULT_MODE ? { GB_CONSULT: '1' } : {}),
+      ...(FAKE ? { GB_FAKE_ENGINE: '1', ...(process.env.GB_FAKE_LOG ? { GB_FAKE_LOG: process.env.GB_FAKE_LOG } : {}) } : {}) } };
 }
 function memoryArgs() {
   if (!memoryOn()) return { args: [], env: null, tools: [] };
-  const m = memoryServer(), base = path.join(LOGS, `${task.id}.${who}`);
+  const m = memoryServer(), base = path.join(LOGS, `${task.id}.${who}${CONSULT_MODE ? '.consult' : ''}`);
   if (engine === 'claude') {
-    fs.writeFileSync(`${base}.mcp.json`, JSON.stringify({ mcpServers: { memory: m } }));
-    return { args: ['--mcp-config', `${base}.mcp.json`], env: null, tools: MEM_TOOLS.map((t) => `mcp__memory__${t}`) };
+    fs.writeFileSync(`${base}.mcp.json`, JSON.stringify({ mcpServers: { office: m } }));
+    return { args: ['--mcp-config', `${base}.mcp.json`], env: { MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_SEC() * 1000) }, tools: OFFICE_TOOLS.map((t) => `mcp__office__${t}`) };
   }
   if (engine === 'codex') {   // -c 값은 TOML — JSON 문자열은 TOML 기본 문자열과 같은 꼴이라 그대로 쓴다
     const env = Object.entries(m.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
-    return { args: ['-c', `mcp_servers.memory.command=${JSON.stringify(m.command)}`, '-c', `mcp_servers.memory.args=${JSON.stringify(m.args)}`,
-      '-c', `mcp_servers.memory.env={ ${env} }`, '-c', 'mcp_servers.memory.default_tools_approval_mode="approve"'], env: null, tools: [] };   // exec 는 승인창이 없어서 미리 허용
+    return { args: ['-c', `mcp_servers.office.command=${JSON.stringify(m.command)}`, '-c', `mcp_servers.office.args=${JSON.stringify(m.args)}`,
+      '-c', `mcp_servers.office.env={ ${env} }`, '-c', 'mcp_servers.office.default_tools_approval_mode="approve"',   // exec 는 승인창이 없어서 미리 허용
+      '-c', `mcp_servers.office.tool_timeout_sec=${TOOL_TIMEOUT_SEC()}`], env: null, tools: [] };
   }
-  if (engine === 'gemini') return geminiHome(m);
+  if (engine === 'gemini') return geminiHome({ ...m, timeout: TOOL_TIMEOUT_SEC() * 1000 });
   return { args: [], env: null, tools: [] };
 }
 // Gemini CLI 는 실행마다 MCP 를 붙이는 옵션이 없다 → 직원 전용 홈(GEMINI_CLI_HOME, OS 임시 폴더)을 만들어
@@ -411,7 +444,7 @@ function geminiHome(m) {
   fs.mkdirSync(dir, { recursive: true });
   const readJ = (f) => { try { return JSON.parse(fs.readFileSync(path.join(real, f), 'utf8')); } catch { return {}; } };
   const user = readJ('settings.json');
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), memory: { ...m, trust: true } } }, null, 2));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), office: { ...m, trust: true } } }, null, 2));
   const trust = { ...readJ('trustedFolders.json') };
   // 신뢰 안 된 폴더에선 Gemini 가 MCP 를 끈다 → 이번 작업 폴더만 신뢰로 추가
   for (const d of [cwd, ...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])]) trust[path.resolve(d)] = 'TRUST_FOLDER';
@@ -431,9 +464,11 @@ function geminiHome(m) {
   return { args: [], env, tools: [] };
 }
 const MEMORY_RULES = `
-공유 기억: 회사 공유 기억 도구(memory_search · memory_add · memory_recent)가 있어. 동료 AI들이 이 프로젝트와 회사 전체에서 알아낸 것이 들어 있어.
-- 일을 시작할 때 memory_search 로 관련 기억을 먼저 찾아봐 (막혔을 때도).
-- 일하다가 동료에게 쓸모 있는 사실(빌드·테스트 방법, 핵심 파일, 결정과 이유, 함정과 해결)을 알게 되면 memory_add 로 한 가지씩 남겨. 키·토큰·비밀번호는 절대 넣지 마.
+회사 도구: 너는 혼자가 아니야. 다른 AI 직원(Claude·Codex·Gemini)들과 같은 회사에서 일하고, 회사 도구로 연결돼 있어.
+- 공유 기억: 일을 시작할 때 memory_search 로 동료들이 알아낸 것을 먼저 찾아봐 (막혔을 때도). 동료에게 쓸모 있는 사실(빌드·테스트 방법, 핵심 파일, 결정과 이유, 함정과 해결)을 알게 되면 memory_add 로 한 가지씩 남겨.
+- 사내 메신저: team_status 로 누가 무슨 일을 하는지 보고, 네 변경이 동료 일에 영향을 주면 team_send 로 짧게 알려. 큰 단계를 끝낼 때마다 team_inbox 를 확인해.
+- 동료 상담: 네 전문 밖이라 틀리면 일이 크게 낭비될 질문만 team_ask 로 그 분야 동료에게 물어 (몇 분 걸리고 비용이 들어 — 업무당 최대 3번).
+- 키·토큰·비밀번호는 기억에도 메시지에도 절대 넣지 마.
 `;
 
 function findCodex() {
@@ -577,8 +612,8 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
       const dirs = [...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])];
       const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
         ...(resume ? ['--resume', resume] : ['--session-id', (sessionId = randomUUID())])];   // 세션 ID 를 미리 정해 두고, 이어갈 땐 --resume
-      child = cbin && !FAKE ? launch(cbin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-        : launch(process.platform === 'win32' ? 'claude.cmd' : 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !FAKE });
+      child = cbin && !FAKE ? launch(cbin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env })
+        : launch(process.platform === 'win32' ? 'claude.cmd' : 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !FAKE, env });
     }
     // 대화 보기용 — 이번에 보낸 지시문을 같은 로그에 먼저 적어 둔다 (세션 ID 는 아는 경우만, 나머지는 다음 세션 표시에 붙는다)
     raw.write(JSON.stringify({ type: 'gb.prompt', who, at: new Date().toISOString(), session: sessionId || preId, resume: resume || null, text: String(prompt).slice(0, 20000) }) + '\n');
@@ -800,7 +835,7 @@ async function plan(opts = {}) {
     process.exit(0);
   }
   const out = outEngines();
-  const subs = (parsed?.tasks || []).filter((t) => ROSTER[t.to] && t.title).slice(0, 4).flatMap((t) => {
+  const subs = (parsed?.tasks || []).map((t, i) => ({ ...t, _i: i })).filter((t) => ROSTER[t.to] && t.title).slice(0, 4).flatMap((t) => {
     const why = outWhy(t.to, out);
     if (!why) return [t];
     const sub = substituteFor(t.to, out);
@@ -823,7 +858,7 @@ async function plan(opts = {}) {
     updateTask(t.id, { noPlan: s.to === 'chiikawa' || undefined, images: task.images || [], refs: task.refs || [], paper: task.paper || undefined, criteria: crit.length ? crit : undefined,
       readOnly: s.readOnly || undefined, review: (s.review || s.to === 'rakko') || undefined });
     logEvent('chiikawa', 'assign', `${t.id} ${voiceMsg('chiikawa', 'assign', { name: nameOf(t.assignee), title: t.title })}`, { task: t.id, to: t.assignee });
-    made.push(t);
+    made.push({ ...t, _i: s._i, _after: Array.isArray(s.after) ? s.after.map(Number).filter((n) => Number.isInteger(n)) : [] });
   }
   // 회의록 → 사장님 보고함
   if (tr) {
@@ -838,12 +873,20 @@ async function plan(opts = {}) {
   }
   updateTask(task.id, { status: 'done', goal: parsed.goal || undefined, note: `${parsed.goal ? `목표: ${parsed.goal}\n` : ''}분배: ${made.map((t) => `${t.id}(${nameOf(t.assignee)})`).join(', ')}\n${parsed.summary || ''}`, children: made.map((t) => t.id) });
   setAgent('chiikawa', { status: 'idle', task: null, message: `${made.map((t) => nameOf(t.assignee)).join(', ')}… 부탁해…!` });
-  // 리뷰어(랏코) 업무는 다른 업무가 끝난 뒤에, 나머지는 바로 시작
+  // 순서: 계획의 after(앞 업무 번호) → 업무 id. 리뷰어(랏코) 업무는 따로 정하지 않았으면 나머지가 다 끝난 뒤에.
+  // 앞 업무가 끝나면 끝난 워커(또는 서버 점검)가 launchReady 로 뒤 업무를 띄운다 — 팀장은 기다리지 않고 바로 끝난다.
   const isReview = (t) => t.assignee === 'rakko' || getTask(t.id)?.review;
-  const reviews = made.filter(isReview), others = made.filter((t) => !isReview(t));
-  for (const t of others) spawnWorker(t.id);
-  if (reviews.length) waitThen(others.map((t) => t.id), () => reviews.forEach((t) => spawnWorker(t.id)));
-  else process.exit(0);
+  const byIdx = new Map(made.map((t) => [t._i, t.id]));
+  for (const t of made) {
+    let deps = t._after.map((i) => byIdx.get(i)).filter((id) => id && id !== t.id);
+    if (!deps.length && isReview(t)) deps = made.filter((x) => !isReview(x)).map((x) => x.id);
+    if (deps.length) updateTask(t.id, { deps, waitDeps: true, status: 'waiting', note: `선행 업무 ${deps.join(', ')} 끝나면 시작해요` });
+  }
+  const free = made.filter((t) => !getTask(t.id).waitDeps);
+  if (!free.length && made.length) updateTask(made[0].id, { deps: undefined, waitDeps: undefined, status: 'todo', note: '' });   // 순서가 꼬였으면(서로 기다림) 첫 업무부터
+  for (const t of made.filter((x) => !getTask(x.id).waitDeps)) spawnWorker(t.id);
+  if (made.some((t) => getTask(t.id).deps?.length)) logEvent('chiikawa', 'say', `순서대로 할게… ${made.filter((t) => getTask(t.id).deps?.length).map((t) => `${t.id}는 ${getTask(t.id).deps.join('·')} 다음`).join(', ')}…`, { task: task.id });
+  process.exit(0);
 }
 function spawnWorker(taskId) { launchWorker([taskId]); }   // 팀장이 끝나도·서버를 꺼도 팀원 일은 계속된다
 function waitThen(ids, fn) {
@@ -996,6 +1039,7 @@ async function work() {
   } else {
     blockedReport(r, { changes, diffStat });
   }
+  try { launchReady(); } catch {}   // 이 업무를 기다리던 뒤 업무 띄우기
   process.exit(0);
 }
 
@@ -1245,6 +1289,34 @@ ${follow}`;
   process.exit(0);
 }
 
+// ---------- 동료 상담 (team_ask) — 질문받은 동료가 자기 엔진으로 짧게 답한다 ----------
+// task = 묻는 사람의 업무, who = 질문받은 동료. 읽기 전용, 다시 묻기 금지(GB_CONSULT). 답은 --out 파일로 돌려준다.
+async function consult() {
+  const q = getMessage(flag('--consult'));
+  if (!q) process.exit(1);
+  const was = getAgents()[who];
+  const busy = was?.status && was.status !== 'idle';
+  if (!busy) setAgent(who, { status: 'thinking', task: task.id, message: `${nameOf(q.from)}의 질문… 생각 중 💭` });
+  logEvent(who, 'say', `💭 ${nameOf(q.from)}의 질문에 답하는 중: ${short(q.text, 60)}`, { task: task.id, to: q.from });
+  const prompt = `너는 회사 "Good Boy"의 ${R.name}(${R.role})야. ${R.brief}
+${context()}
+
+동료 ${nameOf(q.from)}(${ROSTER[q.from]?.role || ''}, ${ROSTER[q.from]?.engine || ''})가 업무 [${task.id}] "${task.title}"를 하다가 네 전문성이 필요해서 물었어.
+${task.desc && task.desc !== task.title ? `그 업무 내용: ${short(task.desc, 1200)}\n` : ''}
+질문: ${q.text}
+
+필요하면 프로젝트 파일을 읽고(수정 금지), 공유 기억(memory_search)도 찾아봐.
+- 결론을 첫 문장에. 그다음 근거와 구체적인 방법(파일·함수·명령)을 3~12줄로.
+- 확인한 것과 추측을 구분해. 모르면 모른다고 하고, 누가 알 것 같은지 말해.
+- 동료가 바로 쓸 수 있게 써. JSON 말고 글로.
+말투: ${VOICE[who]?.guide || ''} (말투는 어미에만, 내용은 또렷하게)`;
+  const r = await runAny(prompt, { readOnly: true });
+  const text = (r.summary || '').trim();
+  fs.writeFileSync(flag('--out'), text);
+  if (!busy) setAgent(who, { status: 'idle', task: null, message: text ? `${nameOf(q.from)}한테 답해 줬어요 💡` : '답을 못 만들었어요…' });
+  process.exit(0);
+}
+
 // ---------- 회의 발언 한 번 ----------
 async function opinion() {
   let ctx = { participants: [], messages: [] };
@@ -1262,7 +1334,7 @@ async function opinion() {
   process.exit(0);
 }
 
-(flag('--paper-ask') ? paperAsk() : flag('--job') ? job() : flag('--answer') ? answer() : flag('--rewrite') ? rewrite() : asAgent ? opinion() : paperMode ? paperFlow() : planMode ? plan() : work()).catch((e) => {
+(flag('--consult') ? consult() : flag('--paper-ask') ? paperAsk() : flag('--job') ? job() : flag('--answer') ? answer() : flag('--rewrite') ? rewrite() : asAgent ? opinion() : paperMode ? paperFlow() : planMode ? plan() : work()).catch((e) => {
   if (asAgent) { logEvent(who, 'error', `회의 발언 실패: ${e.message}`, { task: task.id }); process.exit(1); }
   updateTask(task.id, { status: 'blocked', note: e.message, pid: null });
   setAgent(who, { status: 'idle', task: null, message: '오류가 났어요…' });

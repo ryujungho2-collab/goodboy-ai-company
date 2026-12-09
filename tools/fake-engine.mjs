@@ -9,6 +9,8 @@
 //   [[plan:usagi,rakko]]      팀장 분배 결과를 이 직원들로 (기본: kongi)
 //   [[badjson]]               보고서 JSON 대신 엉망인 글을 낸다
 //   [[badonce]]               처음 한 번만 엉망, 이어서(resume) 다시 쓰면 정상
+//   [[after:1:0]]             팀장 분배에서 1번 업무를 0번 다음으로 (순서)
+//   [[subslow:밀리초]]        팀장 분배로 나간 업무들을 느리게 (순서·동시 작업 시험)
 // GB_FAKE_LOG 가 있으면 호출마다 한 줄(JSON)을 남긴다: 엔진·종류·세션·이어가기·읽기 전용·모델·강도·지시문
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,14 +41,16 @@ const effort = val('--effort') || (args.find((a) => /^model_reasoning_effort=/.t
 const kind = /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
   : /'회의 평상'에서 팀 회의 중/.test(prompt) ? 'meeting'
   : /보고서만 피드백대로 다시 써/.test(prompt) ? 'rewrite'
+  : /네 전문성이 필요해서 물었어/.test(prompt) ? 'consult'
   : /질문했어 \(반려 아님\)|사장님 질문:/.test(prompt) ? 'answer'
   : 'work';
 
 if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt,
   // 공유 기억(MCP)을 받았는지 — Claude --mcp-config · Codex -c mcp_servers.memory.* · Gemini 직원 전용 홈(GEMINI_CLI_HOME)
-  memory: engine === 'claude' ? !!val('--mcp-config') && (val('--allowedTools') || '').includes('mcp__memory__memory_search')
-    : engine === 'codex' ? args.some((a) => a.startsWith('mcp_servers.memory.command='))
-    : engine === 'gemini' ? (() => { try { return /"memory"/.test(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')); } catch { return false; } })(): false }) + '\n');
+  memory: engine === 'claude' ? !!val('--mcp-config') && (val('--allowedTools') || '').includes('mcp__office__team_inbox') && (val('--allowedTools') || '').includes('mcp__office__memory_search')
+    && (val('--allowedTools') || '').includes('mcp__office__team_ask') === !/네 전문성이 필요해서 물었어/.test(prompt)
+    : engine === 'codex' ? args.some((a) => a.startsWith('mcp_servers.office.command='))
+    : engine === 'gemini' ? (() => { try { return /"office"/.test(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')); } catch { return false; } })(): false }) + '\n');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (marks.slow) await sleep(Number(marks.slow[0]) || 60000);
@@ -56,9 +60,14 @@ if (kind === 'plan' && marks.ask && !/사장님이 질문에 답한 내용/.test
   text = JSON.stringify({ goal: '가짜 목표', ask: '무엇을 만들까요?', options: ['계산기', '달력'] });
 } else if (kind === 'plan') {
   const who = String(marks.plan?.[0] || 'kongi').split(',').map((x) => x.trim()).filter(Boolean);
-  text = JSON.stringify({ goal: '가짜 목표', summary: '가짜 계획이에요…', tasks: who.map((to) => ({ to, title: `가짜 업무 ${to}`, desc: `${to} 할 일 [[write:${to}.txt]]`, done_when: [`${to}.txt 가 있다`] })) });
+  // [[after:1:0]] = 1번 업무는 0번 다음 (여러 개 가능)
+  const after = {}; for (const a of marks.after || []) { const [x, y] = String(a).split(':').map(Number); (after[x] ||= []).push(y); }
+  text = JSON.stringify({ goal: '가짜 목표', summary: '가짜 계획이에요…', tasks: who.map((to, i) => ({ to, title: `가짜 업무 ${to}`,
+    desc: `${to} 할 일 [[write:${to}.txt]]${marks.subslow ? ` [[slow:${marks.subslow[0]}]]` : ''}`, done_when: [`${to}.txt 가 있다`], after: after[i] || [] })) });
 } else if (kind === 'meeting') {
   text = '가짜 의견: 이렇게 하면 될 것 같아요.';
+} else if (kind === 'consult') {
+  text = `가짜 상담 답: 결론은 A 로 하세요. (${engine})`;
 } else if (kind === 'answer') {
   text = `가짜 답변: 결론은 괜찮아요.${resumeId ? ' (지난 세션 기억함)' : ''}`;
 } else {
