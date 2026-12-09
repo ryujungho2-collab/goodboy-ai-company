@@ -219,7 +219,7 @@ test('큰 지시는 회의를 열고 회의록을 남긴다 (회의 발언은 �
 });
 
 test('같은 폴더를 고치는 업무는 순서대로 — 동시에 고치지 않는다', async () => {
-  const c = await company();
+  const c = await company({ config: { worktrees: false } });   // 복사본 동시 작업을 끈 순서 대기 방식
   try {
     const a = await c.api('/api/request', { text: '첫 번째 [[slow:2000]] [[write:a.txt]]', to: 'kongi', project: 'proj' });
     await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', 'a 진행');
@@ -235,7 +235,7 @@ test('같은 폴더를 고치는 업무는 순서대로 — 동시에 고치지 
 });
 
 test('순서 대기 중인 업무도 취소할 수 있다', async () => {
-  const c = await company();
+  const c = await company({ config: { worktrees: false } });   // 복사본 동시 작업을 끈 순서 대기 방식
   try {
     const a = await c.api('/api/request', { text: '오래 [[slow:5000]]', to: 'kongi', project: 'proj' });
     await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', 'a 진행');
@@ -640,4 +640,41 @@ test('사내 메신저 — 직원끼리 메시지를 주고받고, 동료에게 
       assert.match(c.calls().filter((x) => x.kind === 'work').at(-1).prompt, /사장님 → 콩이: 콩이야, README 오타는 이미 고쳤어/);
     } finally { asker.close(); usagi.close(); }
   } finally { hachi.close(); await c.stop(); }
+});
+
+test('동시 작업 — 같은 프로젝트를 고치는 중이면 복사본(git worktree)에서 동시에 하고, 끝나면 원래 폴더에 합친다', async () => {
+  const c = await company();
+  try {
+    fs.writeFileSync(path.join(c.proj, 'notes.txt'), '커밋 안 된 메모\n');              // 원래 폴더의 커밋 안 된 새 파일
+    const a = await c.api('/api/request', { text: '긴 일 [[slow:2500]] [[write:a.txt]]', to: 'usagi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', '우사기 시작');
+    const b = await c.api('/api/request', { text: '짧은 일 [[write:b.txt]] [[write:README.md]]', to: 'kongi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === b.id).worktree, '콩이는 복사본에서');
+    assert.equal((await c.task(a.id)).status, 'doing', '우사기가 아직 하는 중에 콩이도 동시에');
+    const bc = await c.waitFor(() => c.calls().find((x) => x.kind === 'work' && x.prompt.includes(`[${b.id}]`)), '콩이 실행');
+    assert.notEqual(path.resolve(bc.cwd), path.resolve(c.proj), '콩이는 복사본 폴더에서 일함');
+    assert.ok(fs.existsSync(path.join(bc.cwd, 'notes.txt')), '복사본에도 커밋 안 된 새 파일');
+    const rb = (await untilReport(c, b.id)).r;
+    await untilReport(c, a.id);
+    for (const f of ['a.txt', 'b.txt']) assert.ok(fs.existsSync(path.join(c.proj, f)), `${f} 가 원래 폴더에`);
+    assert.match(fs.readFileSync(path.join(c.proj, 'README.md'), 'utf8'), /^fake \d+/, '콩이가 고친 README 가 합쳐짐');
+    assert.equal(fs.readFileSync(path.join(c.proj, 'notes.txt'), 'utf8'), '커밋 안 된 메모\n', '원래 메모는 그대로');
+    assert.ok(rb.worktree?.ok, JSON.stringify(rb.worktree)); assert.match(rb.body, /동시 작업/);
+    assert.ok(!fs.existsSync(bc.cwd), '복사본은 정리');
+    assert.equal(execFileSync('git', ['-C', c.proj, 'branch', '--list', 'gb/*'], { encoding: 'utf8' }).trim(), '', '임시 브랜치도 정리');
+  } finally { await c.stop(); }
+});
+
+test('동시 작업 충돌 — 같은 파일을 둘 다 고쳐 못 합치면 브랜치에 남기고 보고한다', async () => {
+  const c = await company();
+  try {
+    const a = await c.api('/api/request', { text: '긴 일 [[slow:2500]] [[write:README.md]]', to: 'usagi', project: 'proj' });
+    await c.waitFor((s) => s.tasks.find((x) => x.id === a.id).status === 'doing', '우사기 시작');
+    const b = await c.api('/api/request', { text: '짧은 일 [[write:README.md]]', to: 'kongi', project: 'proj' });
+    const rb = (await untilReport(c, b.id)).r;
+    await untilReport(c, a.id);
+    assert.equal(rb.worktree?.ok, false); assert.match(rb.body, /합치기 충돌[\s\S]*gb\//);
+    assert.match(execFileSync('git', ['-C', c.proj, 'branch', '--list', 'gb/*'], { encoding: 'utf8' }), new RegExp(`gb/${b.id}`), '콩이 변경은 브랜치에');
+    assert.match(execFileSync('git', ['-C', c.proj, 'show', `gb/${b.id}:README.md`], { encoding: 'utf8' }), /^fake \d+/);
+  } finally { await c.stop(); }
 });

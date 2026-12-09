@@ -429,3 +429,13 @@ ul.brief.mem li { padding: 6px 0; border-bottom: 1px dashed #ece7e1; flex-wrap: 
 ul.brief.mem li span { flex: 1 1 100%; } ul.brief.mem li small { flex: 1; }
 ul.brief.mem li.empty { color: #a49d97; border: 0; }
 .mem-add { display: flex; gap: 6px; margin-top: 10px; } .mem-add input { flex: 1; min-width: 0; }
+
+/* 사내 메신저 */
+.team-feed { list-style: none; margin: 6px 0 0; padding: 0; max-height: 340px; overflow-y: auto; font-size: 12.5px; }
+.team-feed li.msg { padding: 7px 8px; margin: 0 0 6px; border-radius: 10px; background: #faf7f4; border: 1px solid #f0ebe5; }
+.team-feed li.msg.ask { background: #fff8e6; border-color: #f6e3b0; } .team-feed li.msg.answer { background: #eefaf2; border-color: #cdebd7; }
+.team-feed li.empty { color: #a49d97; }
+.msg-head { display: flex; gap: 4px; align-items: baseline; flex-wrap: wrap; } .msg-head small { margin-left: auto; color: #a49d97; }
+.msg-arrow { color: #b0a9a3; } .msg-text { margin-top: 3px; white-space: pre-wrap; word-break: break-word; color: #3b3430; }
+.msg-text.clip { max-height: 6.2em; overflow: hidden; cursor: pointer; mask-image: linear-gradient(#000 70%, transparent); }
+#team-to { max-width: 92px; }

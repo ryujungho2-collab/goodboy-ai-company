@@ -27,7 +27,9 @@ const asAgent = flag('--as'), meetRound = Number(flag('--round') || 0);
 const who = asAgent || task.assignee, R = ROSTER[who];
 if (!R) { console.error(`담당 직원 없음: ${who}`); process.exit(1); }
 const project = task.project ? getProject(task.project) : null;
-const cwd = project?.path || path.join(ROOT, 'workspace');
+let cwd = project?.path || path.join(ROOT, 'workspace');   // 동시 작업이면 아래에서 git worktree(복사본)로 바뀐다
+const MAIN = cwd;
+let WT = null;                                              // 동시 작업 중이면 { wt, base, branch, links }
 fs.mkdirSync(cwd, { recursive: true });
 const LOGS = path.join(DATA, 'logs'); fs.mkdirSync(LOGS, { recursive: true });
 const short = (s, n = 140) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
@@ -77,6 +79,7 @@ function context() {
   const info = project ? projectInfo(cwd) : null;
   return [
     project ? `프로젝트: ${project.name} (${cwd})` : `작업 폴더: ${cwd}`,
+    WT ? `(동시 작업: 다른 동료가 원래 폴더 ${MAIN} 를 고치는 중이라, 너는 그 복사본(git worktree)인 위 폴더에서 일해. 원래 폴더는 절대 건드리지 마 — 끝나면 하네스가 네 변경을 원래 폴더에 합친다)` : '',
     info?.stack?.length ? `기술 스택: ${info.stack.join(', ')}` : '',
     info?.repo ? `git 브랜치: ${info.branch}, 미커밋 변경 ${info.dirty}개` : '',
     info?.readme ? `README 요약: ${info.readme}` : '',
@@ -973,7 +976,7 @@ function preflightLimit() {
 // 같은 폴더를 고치는 업무는 한 번에 하나만 — 동시에 고치면 서로 덮어쓰고, '바뀐 파일'이 섞인다.
 // 읽기 전용 일(리뷰·질문·보고서 다시 쓰기)은 잠그지 않는다. config.projectLock=false 면 끈다.
 const LOCKS = path.join(DATA, 'locks');
-const lockFile = () => path.join(LOCKS, `${Buffer.from(path.resolve(cwd).toLowerCase()).toString('base64url').slice(-80)}.json`);
+const lockFile = () => path.join(LOCKS, `${Buffer.from(path.resolve(MAIN).toLowerCase()).toString('base64url').slice(-80)}.json`);
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 function tryLock() {      // 읽고-쓰기를 회사 공용 잠금 안에서 → 두 업무가 동시에 잡는 일이 없다
   fs.mkdirSync(LOCKS, { recursive: true });
@@ -1001,11 +1004,93 @@ async function waitForFolder() {
   process.on('exit', releaseLock);
 }
 
+// ---------- 동시 작업 (git worktree) ----------
+// 같은 폴더를 이미 누가 고치고 있으면 기다리지 않고, 원래 폴더의 지금 상태(커밋 안 된 변경·새 파일 포함) 그대로의
+// 복사본(git worktree, company/worktrees/<업무>)을 만들어 거기서 일한다. 끝나면 원래 폴더 차례를 기다렸다가 변경을 합친다.
+// 같은 곳을 고쳐 자동으로 못 합치면 브랜치 gb/<업무> 에 커밋해 두고 보고서에 알린다. config.worktrees=false 면 끄고 순서 대기만.
+const gitIn = (dir, args, input) => execFileSync('git', ['-C', dir, '-c', 'user.name=Good Boy', '-c', 'user.email=goodboy@localhost', ...args],
+  { encoding: 'utf8', input, maxBuffer: 200e6, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+const LINK_DIRS = ['node_modules', '.venv', 'venv', 'vendor', '.gradle', 'target'];   // 크고 git 에 없는 폴더 — 복사 대신 링크
+function worktreeOk() {
+  if (RO || !project || getConfig().worktrees === false) return false;
+  try { return gitIn(MAIN, ['rev-parse', '--is-inside-work-tree']).trim() === 'true' && !!gitIn(MAIN, ['rev-parse', '--verify', 'HEAD']).trim(); } catch { return false; }
+}
+function makeWorktree() {
+  const wt = path.join(DATA, 'worktrees', task.id), branch = `gb/${task.id}`;
+  dropWorktree({ wt, branch, links: [] }, true);
+  fs.mkdirSync(path.dirname(wt), { recursive: true });
+  let base = ''; try { base = gitIn(MAIN, ['stash', 'create']).trim(); } catch {}   // 커밋 안 된 변경까지 담은 커밋 (원래 폴더는 그대로)
+  if (!base) base = gitIn(MAIN, ['rev-parse', 'HEAD']).trim();
+  gitIn(MAIN, ['worktree', 'add', '-q', '-b', branch, wt, base]);
+  // git 에 없는 새 파일(무시 목록 제외)도 그대로 옮긴다 → 원래 폴더와 똑같은 상태에서 시작
+  for (const f of gitIn(MAIN, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean)) {
+    try { fs.mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }); fs.copyFileSync(path.join(MAIN, f), path.join(wt, f)); } catch {}
+  }
+  const links = [];
+  for (const d of LINK_DIRS) {
+    const src = path.join(MAIN, d), dst = path.join(wt, d);
+    if (fs.existsSync(src) && !fs.existsSync(dst)) { try { fs.symlinkSync(src, dst, 'junction'); links.push(d); } catch {} }
+  }
+  const ex = links.map((d) => `:(exclude)${d}`);
+  gitIn(wt, ['add', '-A', '--', '.', ...ex]);
+  gitIn(wt, ['commit', '-q', '--allow-empty', '--no-verify', '-m', `Good Boy ${task.id} 시작 상태`]);
+  return { wt, branch, links, base: gitIn(wt, ['rev-parse', 'HEAD']).trim() };
+}
+function dropWorktree(w, quiet = false) {
+  for (const d of w.links || []) { const p = path.join(w.wt, d); try { fs.unlinkSync(p); } catch { try { fs.rmdirSync(p); } catch {} } }   // 링크만 끊는다 (원래 폴더 내용은 그대로)
+  try { gitIn(MAIN, ['worktree', 'remove', '--force', w.wt]); } catch {}
+  try { fs.rmSync(w.wt, { recursive: true, force: true }); } catch {}
+  try { gitIn(MAIN, ['worktree', 'prune']); } catch {}
+  if (!w.keepBranch) { try { gitIn(MAIN, ['branch', '-D', w.branch]); } catch {} }
+  if (!quiet) logEvent(who, 'say', '🌿 복사본 정리했어요', { task: task.id });
+}
+// 원래 폴더 잠금을 기다린다 — 동시 작업이 가능하면 기다리지 않고 복사본으로
+async function takeFolder() {
+  if (RO || getConfig().projectLock === false) return;
+  const holder = tryLock();
+  if (!holder) { process.on('exit', releaseLock); return; }
+  if (worktreeOk()) {
+    try {
+      WT = makeWorktree(); cwd = WT.wt;
+      logEvent(who, 'say', `🌿 ${holder.task}${holder.who ? `(${nameOf(holder.who)})` : ''}가 같은 폴더를 고치는 중이라, 복사본에서 동시에 할게요!`, { task: task.id, to: holder.who || undefined });
+      process.on('exit', () => { if (WT && !WT.done) dropWorktree({ ...WT, keepBranch: true }, true); });
+      return;
+    } catch (e) { WT = null; cwd = MAIN; logEvent(who, 'say', `복사본을 못 만들어서 순서를 기다릴게요 (${short(e.message, 80)})`, { task: task.id }); }
+  }
+  await waitForFolder();
+}
+// 복사본의 변경을 원래 폴더에 합친다 — 원래 폴더 차례를 기다렸다가 git apply (안 되면 3-way)
+async function mergeWorktree() {
+  const w = WT; let files = 0;
+  const ex = w.links.map((d) => `:(exclude)${d}`);
+  gitIn(w.wt, ['add', '-A', '--', '.', ...ex]);
+  const patch = gitIn(w.wt, ['diff', '--cached', '--binary', '--no-color', w.base]);
+  files = gitIn(w.wt, ['diff', '--cached', '--name-only', w.base]).split('\n').filter(Boolean).length;
+  if (!patch.trim()) { w.done = true; dropWorktree(w); return { ok: true, files: 0, branch: w.branch }; }
+  setMe({ status: 'working', message: '🌿 원래 폴더에 합치려고 순서 기다리는 중…' });
+  let holder = tryLock();
+  while (holder && holder.task !== task.id) { await new Promise((r) => setTimeout(r, 1500)); holder = tryLock(); }
+  const pf = path.join(LOGS, `${task.id}.worktree.patch`); fs.writeFileSync(pf, patch);
+  let error = '';
+  for (const extra of [[], ['--3way']]) {
+    try { gitIn(MAIN, ['apply', '--whitespace=nowarn', ...extra, pf]); error = ''; break; } catch (e) { error = String(e.stderr || e.message).trim().slice(0, 600); }
+  }
+  if (!error) {
+    w.done = true; dropWorktree(w);
+    logEvent(who, 'say', `🌿 원래 폴더에 합쳤어요 (파일 ${files}개)`, { task: task.id });
+    return { ok: true, files, branch: w.branch };
+  }
+  try { gitIn(w.wt, ['commit', '-q', '--no-verify', '-m', `Good Boy ${task.id}: ${task.title}`]); } catch {}
+  w.done = true; dropWorktree({ ...w, keepBranch: true });
+  logEvent(who, 'error', `${task.id} 동시 작업 합치기 충돌 — 브랜치 ${w.branch} 에 남겨 뒀어요`, { task: task.id });
+  return { ok: false, files, branch: w.branch, error };
+}
+
 async function work() {
   const pre = preflightLimit() || await preflightLocal();
   if (pre) { blockedReport({ summary: '', stderr: '' }, { failure: pre }); process.exit(0); }
-  await waitForFolder();
-  updateTask(task.id, { status: 'doing', startedAt: new Date().toISOString(), feedback: task.feedback, workerPid: process.pid });
+  await takeFolder();
+  updateTask(task.id, { status: 'doing', startedAt: new Date().toISOString(), feedback: task.feedback, workerPid: process.pid, worktree: WT ? WT.branch : undefined });
   setAgent(who, { status: 'working', task: task.id, message: voiceMsg(who, 'start', { title: short(task.title, 30) }) });
   logEvent(who, 'start', `${task.id} 착수${project ? ` [${project.name}]` : ''}: ${task.title}`, { task: task.id });
   const before = snapshot(cwd);
@@ -1023,6 +1108,7 @@ async function work() {
     }
   }
   const { changes, diffStat } = changesSince(cwd, before);
+  const merged = WT ? await mergeWorktree() : null;   // 동시 작업이면 원래 폴더에 합친다 (원래 폴더 차례를 기다렸다가)
   releaseLock();
   const files = changes.length ? `\n\n— 바뀐 파일 ${changes.length}개 —\n${changes.slice(0, 40).map((c) => `${{ added: '＋', deleted: '－', modified: '✎', reverted: '↺' }[c.kind]} ${c.file}`).join('\n')}` : '';
   if (r.ok) {
@@ -1030,6 +1116,7 @@ async function work() {
     const body = sr ? renderReport(sr) : r.summary + files;
     const rep = addReport({ from: who, title: task.title, body, task: task.id, project: task.project, changes, diffStat, structured: sr });
     if (check || r.repaired) updateReport(rep.id, { ...(check ? { check } : {}), ...(r.repaired ? { repaired: true } : {}) });
+    if (merged) updateReport(rep.id, { worktree: merged, body: `${body}\n\n${merged.ok ? `🌿 동시 작업: 다른 동료와 겹쳐서 복사본(git worktree)에서 일하고, 원래 폴더에 합쳤어요 (파일 ${merged.files}개).` : `⚠️ 동시 작업 합치기 충돌: 같은 곳을 동료도 고쳐서 자동으로 못 합쳤어요. 변경은 브랜치 ${merged.branch} 에 커밋해 뒀어요 — git merge ${merged.branch} 로 직접 합치거나 이 업무를 다시 시키세요.\n${merged.error || ''}`}` });
     if (project && sr?.learned?.length) { try { const added = addProjectBrief(project.id, sr.learned, { from: who, task: task.id }); if (added) logEvent(who, 'say', `📘 프로젝트 브리핑에 ${added}개 남겼어요`, { task: task.id }); } catch {} }
     // 보고서 learned 는 공유 기억에도 (다른 프로젝트·다른 엔진의 동료도 찾을 수 있게)
     if (getConfig().memory !== false && sr?.learned?.length) for (const t of sr.learned) { try { await addMemory({ text: t, kind: 'learned', project: project?.id || null, agent: who, task: task.id }); } catch {} }

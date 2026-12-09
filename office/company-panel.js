@@ -55,7 +55,7 @@
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
     store.set("gb.tab", name);
     if (name === "projects") loadDiscover();
-    if (name === "memory") loadMemory();
+    if (name === "memory") { loadMemory(); loadTeam(); }
   }
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
 
@@ -951,6 +951,7 @@
     if (document.hidden) return;
     try { data = await api("/api/company"); } catch { return; }
     renderLimits(); renderAssignees(); renderPick(); renderModels(); renderScorecard(); renderRecent(); renderReports(); renderTasks();
+    if (store.get("gb.tab", "order") === "memory") loadTeam();
     if (openId && $("rep-dlg").open) { const r = data.reports.find((x) => x.id === openId); if (r) { if ((r.rewrittenAt || null) !== lastRewrite) openReport(r.id); else renderThread(r); } }
   }
   async function loadProjects() {
@@ -962,6 +963,36 @@
     try { discovered = await api("/api/discover"); } catch { discovered = []; }
     renderDiscover();
   }
+  // ---------- 사내 메신저 ----------
+  // 직원끼리 team_send(✉️) · team_ask(❓) · 답(💡)을 주고받은 기록. 사장님도 직원(또는 전체)에게 보낼 수 있다.
+  let teamLast = "";
+  async function loadTeam() {
+    let r; try { r = await api("/api/team?limit=120"); } catch { return; }
+    const sel = $("team-to");
+    if (!sel.options.length && data) sel.replaceChildren(new Option("📢 모두에게", "all"), ...Object.values(data.agents).map((a) => new Option(a.name, a.id)));
+    const sig = r.messages.map((m) => m.id).join(",");
+    if (sig === teamLast) return; teamLast = sig;
+    $("team-count").textContent = r.messages.length ? `${r.messages.length}개` : "";
+    const feed = $("team-feed");
+    if (!r.messages.length) return feed.replaceChildren(el("li", "empty", "아직 대화가 없어요. 직원들이 일하면서 서로 묻고 알려요."));
+    const icon = { dm: "✉️", ask: "❓", answer: "💡" };
+    feed.replaceChildren(...r.messages.slice(-60).map((m) => {
+      const li = el("li", `msg ${m.kind}`), head = el("div", "msg-head");
+      const name = (id) => { const s = el("b", "", id === "all" ? "모두" : agentName(id)); if (id !== "all" && id !== "boss") s.style.color = agentColor(id); return s; };
+      head.append(el("span", "msg-ic", m.to === "all" ? "📢" : icon[m.kind] || "✉️"), name(m.from), el("span", "msg-arrow", "→"), name(m.to),
+        el("small", "", `${m.task ? m.task + " · " : ""}${m.at.slice(11, 16)}`));
+      const body = el("div", "msg-text", m.text);
+      if (m.text.length > 280) { body.classList.add("clip"); body.title = "눌러서 펼치기"; body.onclick = () => body.classList.toggle("clip"); }
+      li.append(head, body); return li;
+    }));
+    feed.scrollTop = feed.scrollHeight;
+  }
+  $("team-send").onclick = async () => {
+    const v = $("team-text").value.trim(); if (!v) return;
+    try { await api("/api/team", { to: $("team-to").value, text: v }); $("team-text").value = ""; toast("보냈어요"); loadTeam(); } catch (e) { toast(e.message, true); }
+  };
+  $("team-text").onkeydown = (e) => { if (e.key === "Enter") $("team-send").click(); };
+
   // ---------- 공유 기억 ----------
   // 직원들이 MCP 도구(memory_search · memory_add)로 함께 쓰는 기억. 여기선 사장님이 보고·찾고·남기고·지운다
   async function loadMemory() {
