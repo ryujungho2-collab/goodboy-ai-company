@@ -55,6 +55,7 @@
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
     store.set("gb.tab", name);
     if (name === "projects") loadDiscover();
+    if (name === "team") { loadRemote(); loadNotify(); }
     if (name === "memory") { loadMemory(); loadTeam(); }
   }
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
@@ -963,6 +964,42 @@
     try { discovered = await api("/api/discover"); } catch { discovered = []; }
     renderDiscover();
   }
+  // ---------- 휴대폰 접속 · 알림 ----------
+  async function loadRemote(payload) {
+    let r; try { r = await api("/api/remote", payload); } catch (e) { return toast(e.message, true); }
+    $("rm-on").checked = r.enabled; $("rm-on").disabled = !r.local; $("rm-regen").hidden = !r.local || !r.enabled;
+    $("rm-state").textContent = r.enabled ? (r.restart ? "· 서버를 다시 켜면 적용돼요" : "· 켜짐") : "· 꺼짐";
+    const box = $("rm-box"); box.replaceChildren();
+    if (!r.enabled || !r.local) return;
+    if (r.restart) box.append(el("p", "o-hint warn", "⚠️ 서버를 껐다 켜야(start.bat) 휴대폰에서 열려요."));
+    if (!r.urls.length) return box.append(el("p", "o-hint", "이 PC 의 와이파이·Tailscale 주소를 못 찾았어요."));
+    for (const u of r.urls) {
+      const card = el("div", "rm-card"), qr = el("div", "rm-qr");
+      try { const q = qrcode(0, "M"); q.addData(u.open); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 3, margin: 2, scalable: true }); } catch {}
+      const info = el("div", "rm-info");
+      const link = el("code", "", u.url); link.title = "눌러서 키 포함 주소 복사"; link.onclick = () => navigator.clipboard?.writeText(u.open).then(() => toast("주소를 복사했어요 (접속 키 포함 — 남에게 주지 마세요)"));
+      info.append(el("b", "", u.label), link, el("small", "", "휴대폰 카메라로 QR 을 찍으면 열려요"));
+      card.append(qr, info); box.append(card);
+    }
+  }
+  $("rm-on").onchange = () => loadRemote({ enabled: $("rm-on").checked });
+  $("rm-regen").onclick = () => { if (confirm("접속 키를 바꾸면 이미 연 휴대폰은 다시 QR 로 열어야 해요. 바꿀까요?")) loadRemote({ enabled: true, regenerate: true }); };
+  const NT_EV = [["report", "📄 보고서"], ["blocked", "⛔ 막힘"], ["clarify", "❓ 팀장 질문"], ["minutes", "📋 회의록"], ["ask", "💬 직원끼리 질문"]];
+  async function loadNotify() {
+    let n; try { n = await api("/api/notify"); } catch { return; }
+    $("nt-ntfy").value = n.ntfy; $("nt-discord").value = ""; $("nt-discord").placeholder = n.discord || "https://discord.com/api/webhooks/…";
+    $("nt-tg-token").value = ""; $("nt-tg-token").placeholder = n.telegram?.token || "123456:ABC…"; $("nt-tg-chat").value = n.telegram?.chat || ""; $("nt-url").value = n.url;
+    $("nt-events").replaceChildren(...NT_EV.map(([k, t]) => { const l = el("label", "chip"), c = el("input"); c.type = "checkbox"; c.value = k; c.checked = n.events.includes(k); l.append(c, " " + t); return l; }));
+  }
+  $("nt-save").onclick = async () => {
+    const p = { ntfy: $("nt-ntfy").value, url: $("nt-url").value, events: [...$("nt-events").querySelectorAll("input:checked")].map((c) => c.value) };
+    if ($("nt-discord").value.trim()) p.discord = $("nt-discord").value;
+    if ($("nt-tg-token").value.trim() || $("nt-tg-chat").value.trim()) { p.telegramToken = $("nt-tg-token").value; p.telegramChat = $("nt-tg-chat").value; }
+    try { await api("/api/notify", p); toast("알림 설정을 저장했어요"); loadNotify(); } catch (e) { toast(e.message, true); }
+  };
+  $("nt-test").onclick = async () => { try { const r = await api("/api/notify/test", {}); toast(r.failed?.length ? `일부 실패: ${r.failed.join(", ")}` : "시험 알림을 보냈어요 📱"); } catch (e) { toast(e.message, true); } };
+  $("nt-topic").onclick = () => { const b = new Uint8Array(9); crypto.getRandomValues(b); $("nt-ntfy").value = "https://ntfy.sh/goodboy-" + [...b].map((x) => x.toString(36).padStart(2, "0")).join("").slice(0, 14); toast("새 주제를 만들었어요. 저장한 뒤 ntfy 앱에서 이 주제를 구독하세요"); };
+
   // ---------- 사내 메신저 ----------
   // 직원끼리 team_send(✉️) · team_ask(❓) · 답(💡)을 주고받은 기록. 사장님도 직원(또는 전체)에게 보낼 수 있다.
   let teamLast = "";

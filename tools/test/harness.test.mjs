@@ -678,3 +678,41 @@ test('동시 작업 충돌 — 같은 파일을 둘 다 고쳐 못 합치면 브
     assert.match(execFileSync('git', ['-C', c.proj, 'show', `gb/${b.id}:README.md`], { encoding: 'utf8' }), /^fake \d+/);
   } finally { await c.stop(); }
 });
+
+test('휴대폰 알림 — 보고서가 올라오면 ntfy 로 알린다 (가짜 ntfy 서버)', async () => {
+  const got = [];
+  const http = await import('node:http');
+  const srv = http.createServer((req, res) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { got.push({ url: req.url, title: req.headers.title, body: b }); res.end('ok'); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const c = await company({ config: { notify: { ntfy: `http://127.0.0.1:${srv.address().port}/goodboy-test`, events: ['report', 'blocked'] } } });
+  try {
+    await sleep(3500);                                          // 알림 감시가 시작된 뒤의 사건만 보낸다
+    const t = await c.api('/api/request', { text: '일', to: 'kongi', project: 'proj' });
+    await untilReport(c, t.id);
+    await c.waitFor(() => got.length >= 1 && got, 'ntfy 알림', 15000);
+    assert.equal(got[0].url, '/goodboy-test'); assert.equal(got[0].title, 'Good Boy');
+    assert.match(got[0].body, /📄 콩이: R-\d+ 보고서 제출/);
+    const n = await c.api('/api/notify');
+    assert.equal(n.ntfy, `http://127.0.0.1:${srv.address().port}/goodboy-test`);
+    await assert.rejects(c.api('/api/notify', { discord: 'https://evil.example/hook' }), /디스코드 웹훅/);
+  } finally { srv.close(); await c.stop(); }
+});
+
+test('휴대폰 접속 — 켜면 이 PC 밖에서도 열리지만 접속 키가 있어야 하고, 설정은 PC 에서만 바꾼다', async (t) => {
+  const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address;
+  if (!lan) return t.skip('이 PC 에 와이파이/랜 주소가 없음');
+  const c = await company({ config: { remote: true, remoteKey: 'test-key-123456' } });
+  try {
+    const base = `http://${lan}:${(await c.api('/api/remote')).port}`;
+    assert.equal((await fetch(`${base}/api/company`)).status, 401, '키 없으면 막힘');
+    assert.equal((await fetch(`${base}/api/company`, { headers: { cookie: 'gb_key=wrong' } })).status, 401, '틀린 키도 막힘');
+    const first = await fetch(`${base}/?key=test-key-123456`, { redirect: 'manual' });
+    assert.equal(first.status, 302); assert.match(first.headers.get('set-cookie'), /gb_key=test-key-123456; Path=\/; HttpOnly; SameSite=Strict/);
+    assert.equal((await fetch(`${base}/api/company`, { headers: { cookie: 'gb_key=test-key-123456' } })).status, 200, '키 쿠키면 열림');
+    const post = await fetch(`${base}/api/remote`, { method: 'POST', headers: { cookie: 'gb_key=test-key-123456', 'content-type': 'application/json', origin: base }, body: '{"enabled":false}' });
+    assert.equal(post.status, 403, '원격에서는 설정을 못 바꿈');
+    const r = await c.api('/api/remote');
+    assert.equal(r.enabled, true); assert.equal(r.local, true);
+    assert.ok(r.urls.every((u) => u.open.endsWith('?key=test-key-123456')));
+  } finally { await c.stop(); }
+});

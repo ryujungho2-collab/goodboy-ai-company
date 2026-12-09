@@ -149,6 +149,21 @@
       <datalist id="models-codex"><option value="gpt-6.2-sol"><option value="gpt-6.2-astra"><option value="gpt-6.1-terra"><option value="gpt-6-luna"></datalist>
       <h2><span data-i18n="side.log">활동 로그</span> <small class="o-live">● LIVE</small></h2>
       <ol id="office-log"></ol>
+      <h2>📱 휴대폰으로 보기 <small id="rm-state"></small></h2>
+      <p class="o-hint">켜면 같은 와이파이나 <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a>(무료 VPN)로 휴대폰에서 사무실을 열고 지시할 수 있어요. 접속 키가 있는 QR 로만 열려요. 공유기 포트를 인터넷에 열지는 마세요.</p>
+      <div class="row rm-row"><label class="sw"><input type="checkbox" id="rm-on"> 휴대폰 접속 켜기</label><button type="button" class="ghost sm" id="rm-regen">접속 키 바꾸기</button></div>
+      <div id="rm-box"></div>
+      <h2>🔔 휴대폰 알림</h2>
+      <p class="o-hint">보고서·막힘·질문이 올라오면 휴대폰으로 알려요. 가장 쉬운 건 <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>(오픈소스, 가입 없음): 앱을 깔고 아래 주제를 구독하면 끝.</p>
+      <div class="nt-grid">
+        <label>ntfy 주소<input id="nt-ntfy" type="url" placeholder="https://ntfy.sh/goodboy-…"></label>
+        <label>디스코드 웹훅<input id="nt-discord" type="url" placeholder="https://discord.com/api/webhooks/…"></label>
+        <label>텔레그램 봇 토큰<input id="nt-tg-token" type="password" placeholder="123456:ABC…"></label>
+        <label>텔레그램 채팅 id<input id="nt-tg-chat" type="text" placeholder="12345678"></label>
+        <label>알림에 붙일 사무실 주소<input id="nt-url" type="url" placeholder="http://100.x.x.x:4321/"></label>
+      </div>
+      <div class="nt-ev" id="nt-events"></div>
+      <div class="row"><button type="button" class="ghost sm" id="nt-save">저장</button><button type="button" class="ghost sm" id="nt-test">시험 알림 보내기</button><button type="button" class="ghost sm" id="nt-topic">ntfy 주제 새로 만들기</button></div>
     </section>
     <div id="toast" hidden></div>
   </aside>
@@ -217,6 +232,7 @@
   <form id="pd-ask" class="row"><input id="pd-q" placeholder="💬 쿠리만쥬에게 이 논문에 대해 물어보기 (예: 식 3 이 무슨 뜻이야?)"><button class="ghost">질문</button></form>
   <div id="pd-impl" class="row"><select id="pd-proj"></select><input id="pd-goal" placeholder="무엇을 구현할지"><button type="button" class="primary" id="pd-go">구현 시작</button></div>
 </dialog>
+<script src="vendor/qrcode.js"></script>
 <script src="company-panel.js"></script>
 <script src="papers-panel.js"></script>
 </body>

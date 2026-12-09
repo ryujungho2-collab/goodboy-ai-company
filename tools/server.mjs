@@ -5,15 +5,18 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, ROSTER, nameOf, getTasks, getAgents, getEvents, getConfig, getReports, addTask, updateTask, updateReport,
-         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf, launchReady } from './lib.mjs';
+         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf, launchReady, saveConfig } from './lib.mjs';
 import { cachedInfo, discover, pickFolder, openFolder } from './projects.mjs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { tree, search, preview, saveAttachment, attachmentPath, IMG } from './files.mjs';
 import { allLimits, engineKey, leftOf } from './limits.mjs';
 import { addMemory, searchMemory, recentMemory, forgetMemory, memoryStats } from './memory.mjs';
 import { sendMessage, recentMessages } from './team.mjs';
+import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
+import { sendNotify, startNotifier } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
+const LISTEN = getConfig().remote ? '0.0.0.0' : '127.0.0.1';   // 휴대폰 접속을 켰을 때만 이 PC 밖에서 받는다
 const WEB = path.join(ROOT, 'office');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -55,7 +58,9 @@ function officeSnapshot() {
                day: limits[engineKey(a.engine)]?.daily?.left ?? null },
     };
   });
-  return { version: 1, now: new Date().toISOString(), hooks: true, demo: false, people };
+  // 협업 연출용 사건 (office-fx.js: dm 종이비행기 · ask 질문 · answer 답 · handoff 인계 상자) — 최근 것만
+  const fx = events.filter((e) => ['dm', 'ask', 'answer', 'handoff'].includes(e.type)).slice(-30).map((e) => ({ id: e.id, ts: e.ts, agent: e.agent, type: e.type, to: e.to, text: cut(e.text, 80) }));
+  return { version: 1, now: new Date().toISOString(), hooks: true, demo: false, people, events: fx };
 }
 
 // git — 서버가 멈추지 않게 비동기로
@@ -68,14 +73,12 @@ function body(req, max = 1e6) {
 }
 
 http.createServer(async (req, res) => {
-  // DNS 리바인딩 방어 — 내 컴퓨터 주소로 들어온 요청만 받는다
-  const host = String(req.headers.host || '').replace(/:\d+$/, '');
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) return send(res, 403, { error: 'forbidden host' });
+  // 접속 확인 — 이 PC 안: 주소(Host)만 확인(DNS 리바인딩 방어) · 이 PC 밖: 원격 접속을 켰고 접속 키가 있을 때만 (tools/remote.mjs)
   const url = new URL(req.url, 'http://x');
+  if (!gate(req, res, url, send)) return;
   // 다른 웹사이트가 몰래 일을 시키지 못하게 — POST 는 같은 출처 + JSON 만
   if (req.method !== 'GET') {
-    const origin = req.headers.origin;
-    if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'forbidden origin' });
+    if (!originOk(req)) return send(res, 403, { error: 'forbidden origin' });
     if (!String(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'json only' });
   }
   try {
@@ -106,6 +109,41 @@ http.createServer(async (req, res) => {
       return send(res, 200, p);
     }
     if (req.method === 'POST' && url.pathname === '/api/pick-folder') return send(res, 200, { path: await pickFolder() });
+    // 휴대폰 접속 설정 — 켜기·끄기·키 바꾸기는 이 PC 에서만. 주소를 바꾸면 서버를 다시 켜야 한다
+    if (url.pathname === '/api/remote') {
+      if (req.method === 'POST') {
+        if (!isLocalReq(req)) return send(res, 403, { error: '설정은 사무실 PC 에서만 바꿀 수 있어요' });
+        const { enabled = false, regenerate = false } = await body(req);
+        setRemote({ enabled, regenerate });
+      }
+      const cfg = getConfig(), local = isLocalReq(req);
+      return send(res, 200, { enabled: !!cfg.remote, listening: LISTEN, port: PORT, restart: !!cfg.remote !== (LISTEN === '0.0.0.0'),
+        urls: local ? addresses(PORT).map((a) => ({ ...a, open: cfg.remoteKey ? `${a.url}?key=${cfg.remoteKey}` : a.url })) : [], local });
+    }
+    // 휴대폰 알림 설정 (tools/notify.mjs) — 토큰은 보여 주지 않는다
+    if (url.pathname === '/api/notify' || url.pathname === '/api/notify/test') {
+      if (req.method === 'POST' && !isLocalReq(req)) return send(res, 403, { error: '설정은 사무실 PC 에서만 바꿀 수 있어요' });
+      if (req.method === 'POST' && url.pathname === '/api/notify/test') {
+        try { return send(res, 200, await sendNotify('🐶 Good Boy 알림 시험이에요! 보고서가 올라오면 이렇게 알려 드려요.')); } catch (e) { return send(res, 400, { error: e.message }); }
+      }
+      if (req.method === 'POST') {
+        const p = await body(req), cur = getConfig().notify || {};
+        const clean = (v) => String(v || '').trim();
+        if (p.ntfy && !/^https:\/\/[^\s/]+\/[\w-]{6,}$/.test(clean(p.ntfy))) return send(res, 400, { error: 'ntfy 주소는 https://ntfy.sh/<6자 이상 주제> 꼴이에요' });
+        if (p.discord && !/^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\//.test(clean(p.discord))) return send(res, 400, { error: '디스코드 웹훅 주소가 아니에요' });
+        const next = { ...cur, enabled: p.enabled !== false,
+          ntfy: 'ntfy' in p ? clean(p.ntfy) || undefined : cur.ntfy,
+          discord: 'discord' in p ? clean(p.discord) || undefined : cur.discord,
+          telegram: 'telegramToken' in p || 'telegramChat' in p ? (clean(p.telegramToken) || cur.telegram?.token) && clean(p.telegramChat) ? { token: clean(p.telegramToken) || cur.telegram?.token, chat: clean(p.telegramChat) } : undefined : cur.telegram,
+          events: Array.isArray(p.events) ? p.events.filter((x) => ['report', 'blocked', 'clarify', 'minutes', 'ask'].includes(x)) : cur.events,
+          url: 'url' in p ? clean(p.url) || undefined : cur.url };
+        saveConfig({ ...getConfig(), notify: next });
+      }
+      const n = getConfig().notify || {};
+      const mask = (v) => (v ? `${String(v).slice(0, 22)}…` : '');
+      return send(res, 200, { enabled: n.enabled !== false, ntfy: n.ntfy || '', discord: mask(n.discord), telegram: n.telegram ? { chat: n.telegram.chat, token: mask(n.telegram.token) } : null,
+        events: n.events || ['report', 'blocked', 'clarify'], url: n.url || '' });
+    }
     // 사내 메신저 — 직원끼리 주고받은 메시지·질문·답 보기, 사장님이 직원(또는 전체)에게 메시지 보내기
     if (req.method === 'GET' && url.pathname === '/api/team') {
       return send(res, 200, { messages: recentMessages({ limit: Number(url.searchParams.get('limit')) || 120, agent: url.searchParams.get('agent') || null }) });
@@ -456,6 +494,7 @@ http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'not found' });
   } catch (e) { send(res, 500, { error: e.message }); }
-}).listen(PORT, '127.0.0.1', () => console.log(`Good Boy office → http://localhost:${PORT}`));
+}).listen(PORT, LISTEN, () => console.log(`Good Boy office → http://localhost:${PORT}${LISTEN === '0.0.0.0' ? ' (휴대폰 접속 켜짐)' : ''}`));
+startNotifier();
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
