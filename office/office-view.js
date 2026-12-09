@@ -64,8 +64,8 @@
     let left = names.length;
     for (const n of names) {
       const img = new Image();
-      img.onload = () => { if (--left === 0) { st.loaded = true; bar(); } };
-      img.onerror = () => { st.failImg = true; bar(); };
+      img.onload = () => { if (--left === 0) { st.loaded = true; $("office-canvas").classList.add("ready"); bar(); } };
+      img.onerror = () => { st.failImg = true; $("office-canvas").classList.add("ready"); bar(); };
       img.src = `office/${n}.webp`;
       st.imgs[n] = img;
     }
@@ -102,6 +102,7 @@
     return { x: x - h * 0.34, y: y - h, w: h * 0.68, h, top: y - h };
   }
   function shadow(ctx, x, y, w) {
+    if (window.GB_FX) return GB_FX.shadow(ctx, x, y, w);   // 가장자리가 번지는 그림자
     ctx.fillStyle = "rgba(20, 30, 25, .15)";
     ctx.beginPath();
     ctx.ellipse(x, y - 1, w, w * 0.32, 0, 0, Math.PI * 2);
@@ -354,19 +355,22 @@
     cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
     cv.style.width = cw + "px"; cv.style.height = ch + "px";
     const s = Math.min(cw / (OFFICE_W - 40), ch / (OFFICE_H - 30));    // 벽 바깥 여백은 조금 잘라도 된다
+    st.base = { s, cw, ch };
     st.view = { s, ox: cw / 2 - OFFICE_W / 2 * s, oy: ch / 2 - (OFFICE_H / 2 + 4) * s, dpr, small: cw < 700 };
+    if (window.GB_FX) GB_FX.apply();          // 카메라(확대·이동)는 office-fx.js 가 st.view 에 얹는다
   }
   const scr = (x, y) => [st.view.ox + x * st.view.s, st.view.oy + y * st.view.s];
 
   function draw() {
     const cv = $("office-canvas"), ctx = cv.getContext("2d"), v = st.view;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = BG;
+    ctx.fillStyle = BG;                           // 밤·노을 색은 office-fx.js 가 위에 곱한다(그림 하늘과 이음매 없이)
     ctx.fillRect(0, 0, cv.width, cv.height);
     if (!st.loaded) return;
     ctx.setTransform(v.s * v.dpr, 0, 0, v.s * v.dpr, v.ox * v.dpr, v.oy * v.dpr);
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(st.imgs.floor, 0, 0, OFFICE_W, OFFICE_H);
+    if (window.GB_FX) GB_FX.drawBack(ctx);        // 흘러가는 구름
     drawRing(ctx, false);
     // 깊이 순서(발끝 y)대로 — 책상·회의실 의자 등받이도 끼워 넣는다: 앉은 사람(발끝 = 등받이 아래끝 - 2)보다 나중,
     // 의자 앞 통로를 지나는 사람보다 먼저. 그래서 앉은 사람은 허리 아래가 등받이에 가려진다.
@@ -375,6 +379,7 @@
     drawRing(ctx, true);
     if (DEBUG) debugMarks(ctx);
     ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);    // 글씨는 화면 좌표로 — 사무실을 줄여도 크기 그대로
+    if (window.GB_FX) GB_FX.drawFront(ctx, cv.width / v.dpr, cv.height / v.dpr);   // 낮·밤 조명, 날씨, 협업 효과
     for (const q of st.parts) {
       const a = 1 - (L.t - q.born) / q.life;
       const [x, y] = scr(q.x, q.y - (L.t - q.born) * 22);
@@ -384,9 +389,9 @@
       ctx.fillText(q.text, x - 8 + Math.sin((L.t - q.born) * 5 + q.x) * (q.sway || 0), y);
     }
     ctx.globalAlpha = 1;
-    ambient(ctx, cv.width / v.dpr, cv.height / v.dpr);
     nameTags(ctx);
     bubbles(ctx);
+    if (window.GB_FX) GB_FX.drawTop(ctx);         // 날아가는 쪽지·바통은 말풍선 위로
     for (const p of L.people.values()) {
       if (p.extra > 0 && p.box) {
         const [mx, my] = scr(p.x + 30 + 6 * 21, p.y + 34);
@@ -394,36 +399,7 @@
       }
     }
   }
-  // 꽃잎·반짝이 — 먼작귀 동화 분위기. 화면 좌표로, 캐릭터 위를 살랑살랑 흩날린다(눌림 판정과 무관).
-  // 움직임 줄이기 설정이면 그리지 않는다.
-  const REDUCED = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const PETALS = Array.from({ length: 18 }, (_, i) => ({ u: (i * 0.618034) % 1, v: (i * 0.381966 + 0.13) % 1,
-    sp: 14 + (i % 5) * 4, sway: 14 + (i % 4) * 6, r: 3 + (i % 3), spin: 0.8 + (i % 4) * 0.3 }));
-  const SPARKS = Array.from({ length: 10 }, (_, i) => ({ u: (i * 0.7548 + 0.05) % 1, v: (i * 0.5698 + 0.2) % 1, ph: i * 1.7 }));
-  function ambient(ctx, w, h) {
-    if (REDUCED || !w || !h) return;
-    const t = L.t, n = st.view.small ? 9 : PETALS.length;
-    ctx.save();
-    for (let i = 0; i < n; i++) {
-      const p = PETALS[i];
-      const y = (p.v * h + t * p.sp) % (h + 20) - 10;
-      const x = ((p.u * w + t * p.sp * 0.5) % (w + 20)) - 10 + Math.sin(t * 0.9 + p.u * 20) * p.sway;
-      ctx.globalAlpha = 0.55;
-      ctx.fillStyle = p.r > 4 ? "#FFB8CE" : "#FFD6E2";
-      ctx.beginPath(); ctx.ellipse(x, y, p.r, p.r * 0.55, t * p.spin + p.u * 6, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = "#FFE57A";
-    for (const s of SPARKS) {                    // 반짝 — 켜질 때마다 자리를 옮긴다
-      const k = t * 1.6 + s.ph, a = Math.max(0, Math.sin(k));
-      if (a < 0.05) continue;
-      const cyc = Math.floor(k / (Math.PI * 2));
-      const x = ((s.u + cyc * 0.37) % 1) * w, y = ((s.v + cyc * 0.23) % 1) * h, r = 2 + a * 4;
-      ctx.globalAlpha = a * 0.85;
-      ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.3, y - r * 0.3); ctx.lineTo(x + r, y); ctx.lineTo(x + r * 0.3, y + r * 0.3);
-      ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.3, y + r * 0.3); ctx.lineTo(x - r, y); ctx.lineTo(x - r * 0.3, y - r * 0.3); ctx.closePath(); ctx.fill();
-    }
-    ctx.restore();
-  }
+  // 꽃잎·눈·비 같은 날씨는 office-fx.js 가 그린다(계절 따라, 움직임 줄이기 설정이면 끈다).
   const CHAIRS = (A.chairs || []).map(c => ({ chair: c.box, y: c.seat[1] + OfficeLife.SIT_DESK + 1 }));
   function drawChair(ctx, c) {
     const [x, y, w, h] = c.chair;
@@ -476,6 +452,7 @@
     const dt = Math.min(0.1, (now - (st.last || now)) / 1000);
     st.last = now;
     OfficeLife.update(dt);
+    if (window.GB_FX) GB_FX.tick(dt);           // 카메라·조명·날씨 한 걸음
     particles();
     draw();
   }
@@ -501,6 +478,7 @@
       st.meta = { hooks: body.hooks !== false, demo: !!body.demo };
       st.failNet = false;
       OfficeLife.sync(people.map(toLife));
+      if (window.GB_FX) GB_FX.snapshot(body);   // 쪽지·질문·답장·바통 사건 → 효과
       if (st.sel && !people.some(p => p.id === st.sel)) st.sel = null;     // 퇴근한 사람은 고르기 해제
       OfficePanel.collect(people, OfficeLife.drainEvents());
       OfficePanel.render(people, st.sel);
@@ -543,6 +521,7 @@
   // 같은 사람을 다시 누르면 해제. keep = 해제하지 않고 고르기만(로그 줄을 누를 때)
   function select(id, keep) {
     st.sel = id && (keep || id !== st.sel) ? id : null;
+    if (window.GB_FX) GB_FX.follow(st.sel);    // 고른 사람을 카메라가 따라간다
     OfficePanel.render(st.people || [], st.sel, { focus: !!st.sel });
     if (st.sel && !keep) window.dispatchEvent(new CustomEvent("gb:pick", { detail: { id: st.sel } }));
   }
@@ -580,8 +559,9 @@
     });
     OfficePanel.onPick((id, keep) => select(id, keep));
     const cv = $("office-canvas");
-    cv.addEventListener("click", ev => select(hit(ev)));
-    cv.addEventListener("mousemove", ev => { cv.style.cursor = hit(ev) ? "pointer" : "default"; });
+    if (window.GB_FX) GB_FX.attach(st);           // 카메라 입력·단추 줄
+    cv.addEventListener("click", ev => { if (!window.GB_FX?.wasDrag()) select(hit(ev)); });   // 끌어서 옮긴 건 고르기가 아니다
+    cv.addEventListener("mousemove", ev => { cv.style.cursor = hit(ev) ? "pointer" : window.GB_FX ? GB_FX.cursor() : "default"; });
     new ResizeObserver(layout).observe($("office-box"));
     document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
     loadImages();
