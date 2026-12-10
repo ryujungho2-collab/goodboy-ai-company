@@ -716,3 +716,26 @@ test('휴대폰 접속 — 켜면 이 PC 밖에서도 열리지만 접속 키가
     assert.ok(r.urls.every((u) => u.open.endsWith('?key=test-key-123456')));
   } finally { await c.stop(); }
 });
+
+test('자동 리뷰 루프 — 리뷰어 지적을 담당자에게 돌려보내 고치게 하고, 끝나면 다시 리뷰해 통과시킨다', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '기능 [[plan:usagi,rakko]]', to: 'chiikawa', project: 'proj' });
+    const fix = await c.waitFor((s) => s.tasks.find((x) => x.parent === t.id && /^리뷰 반영 1차/.test(x.title)), '리뷰 반영 업무', 40000);
+    assert.equal(fix.assignee, 'usagi', '지적된 파일(usagi.txt)을 바꾼 우사기에게');
+    const u = (await c.state()).tasks.find((x) => x.parent === t.id && x.assignee === 'usagi' && !x.reviewFix);
+    assert.equal(fix.followOf, u.id);
+    const again = await c.waitFor((s) => s.tasks.find((x) => x.parent === t.id && /^다시 리뷰 2차/.test(x.title)), '다시 리뷰');
+    assert.deepEqual(again.deps, [fix.id]);
+    const { r } = await untilReport(c, again.id);
+    assert.equal(r.structured.verdict, 'correct');
+    await sleep(1500);
+    const s = await c.state();
+    assert.equal(s.tasks.filter((x) => x.parent === t.id && /리뷰 반영/.test(x.title)).length, 1, '통과하면 더 돌리지 않음');
+    const fixCall = c.calls().find((x) => x.prompt.includes(`[${fix.id}]`));
+    assert.match(fixCall.prompt, /가짜 지적[\s\S]*usagi\.txt/);
+    assert.ok(fixCall.resumeId, '우사기의 지난 세션을 이어서');
+    const dm = (await c.api('/api/team')).messages.find((m) => m.from === 'rakko' && m.to === 'usagi');
+    assert.match(dm.text, /고칠 점 1개/);
+  } finally { await c.stop(); }
+});

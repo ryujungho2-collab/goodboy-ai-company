@@ -56,6 +56,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (marks.slow) await sleep(Number(marks.slow[0]) || 60000);
 
 let text;
+const reReview = prompt.includes('차 리뷰([');   // '다시 리뷰'(2차 이후)면 통과로
 if (kind === 'plan' && marks.ask && !/사장님이 질문에 답한 내용/.test(prompt)) {
   text = JSON.stringify({ goal: '가짜 목표', ask: '무엇을 만들까요?', options: ['계산기', '달력'] });
 } else if (kind === 'plan') {
@@ -81,8 +82,8 @@ if (kind === 'plan' && marks.ask && !/사장님이 질문에 답한 내용/.test
     did: ['가짜로 일했어요'], files, verify: ['가짜 확인'], answer: /뭐가 문제/.test(prompt) ? '가짜 답: 문제는 이거예요' : '',
     criteria: [{ item: '가짜 기준', met: true, evidence: '가짜 근거' }], decide: [{ q: 'A냐 B냐', options: ['A', 'B'], recommend: 'A', why: '싸서' }],
     commit: { safe: true, why: '이 업무 변경만' }, risks: [], next: ['가짜 다음 일'], learned: marks.learn ? [String(marks.learn[0])] : [],
-    findings: /리뷰 모드/.test(prompt) ? [{ priority: 'P1', title: '가짜 지적', file: 'usagi.txt', line: 1, why: '가짜 이유', fix: '가짜 수정' }, { priority: 'P3', title: '사소', file: '', line: 0, why: '', fix: '' }] : [],
-    verdict: /리뷰 모드/.test(prompt) ? 'needs-fix' : '', greeting: '안녕하세요', closing: '끝!' });
+    findings: /리뷰 모드/.test(prompt) && !reReview ? [{ priority: 'P1', title: '가짜 지적', file: 'usagi.txt', line: 1, why: '가짜 이유', fix: '가짜 수정' }, { priority: 'P3', title: '사소', file: '', line: 0, why: '', fix: '' }] : [],
+    verdict: /리뷰 모드/.test(prompt) ? (reReview ? 'correct' : 'needs-fix') : '', greeting: '안녕하세요', closing: '끝!' });
 }
 
 const quota = !!marks.quota;

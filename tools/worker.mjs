@@ -287,6 +287,10 @@ ${voiceRule(who)}`;
   if (task.status === 'blocked' || task.status === 'doing') return `[${task.id}] 아까 하던 작업이 중간에 끊겼어(서버 재시작·시간 초과 등). 지금 파일 상태를 확인하고 남은 일을 이어서 마무리해 줘.
 ${RULES}
 ${voiceRule(who)}`;
+  if (task.reviewFix) return `[${task.id}] 리뷰어 랏코가 네 작업([${task.followOf}])을 리뷰하고 고칠 점을 보냈어. 지금 파일 상태에서 아래 지적을 고쳐 줘. 지적이 틀렸다고 판단하면 고치지 말고 보고서에 근거를 적어.
+${(task.desc || '').split('\n\n(이전 업무')[0]}
+${RULES}
+${voiceRule(who)}`;
   if (task.followOf) return `[${task.id}] 방금 한 일([${task.followOf}])에 이어서 사장님이 다음 일을 맡겼어. 지금 파일 상태에서 진행해 줘.
 사장님 지시: ${(task.desc || task.title).split('\n\n(이전 업무')[0]}
 ${attachments()}
@@ -1086,6 +1090,51 @@ async function mergeWorktree() {
   return { ok: false, files, branch: w.branch, error };
 }
 
+// ---------- 자동 리뷰 → 수정 루프 ----------
+// 리뷰어가 needs-fix 와 P0~P2 지적을 내면, 지적된 파일을 고친 동료에게 '리뷰 반영' 업무를 자동으로 만들고(지난 세션 이어서),
+// 반영이 끝나면 다시 리뷰한다. correct 가 나오거나 config.reviewRounds(기본 2)번 돌면 멈춘다. 0 이면 끈다.
+function reviewLoop(sr) {
+  const round = Number(task.reviewRound || 1), max = Number(getConfig().reviewRounds ?? 2);
+  const must = (sr.findings || []).filter((f) => ['P0', 'P1', 'P2'].includes(f.priority));
+  if (sr.verdict !== 'needs-fix' || !must.length || !task.parent || round > max || max <= 0) {
+    if (sr.verdict === 'correct' && round > 1) logEvent(who, 'say', `✅ ${round}차 리뷰 통과 — 머지해도 좋아요`, { task: task.id });
+    if (sr.verdict === 'needs-fix' && round > max && max > 0) logEvent(who, 'say', `리뷰를 ${max}번 돌렸는데도 고칠 게 남았어요 — 사장님이 보고서를 보고 정해 주세요`, { task: task.id });
+    return;
+  }
+  const all = getTasks(), reps = getReports();
+  const sibs = all.filter((t) => t.parent === task.parent && t.id !== task.id && !t.review && t.assignee !== 'rakko' && ['review', 'done'].includes(t.status));
+  if (!sibs.length) return;
+  // 지적 → 그 파일을 바꾼 업무의 담당자 (못 찾으면 가장 많이 바꾼 업무)
+  const slash = (p) => String(p || '').split('\\').join('/');
+  const filesOf = (t) => (reps.find((r) => r.id === t.report)?.changes || []).map((c) => slash(c.file));
+  const byMost = [...sibs].sort((a, b) => filesOf(b).length - filesOf(a).length)[0];
+  const groups = new Map();
+  for (const f of must) {
+    const fp = slash(f.file);
+    const owner = (fp && [...sibs].reverse().find((t) => filesOf(t).some((x) => x === fp || x.endsWith('/' + fp) || fp.endsWith('/' + x)))) || byMost;
+    if (!groups.has(owner.id)) groups.set(owner.id, { owner, items: [] });
+    groups.get(owner.id).items.push(f);
+  }
+  const fixes = [];
+  for (const { owner, items } of groups.values()) {
+    const list = items.map((f) => `- [${f.priority}] ${f.title}${f.file ? ` (${f.file}${f.line ? ':' + f.line : ''})` : ''}\n  왜: ${f.why}\n  고치는 법: ${f.fix}`).join('\n');
+    const t = addTask({ title: `리뷰 반영 ${round}차: ${short(owner.title, 40)}`, to: owner.assignee, from: 'rakko', project: task.project, parent: task.parent,
+      desc: `랏코 리뷰([${task.id}])에서 나온 지적을 반영해:\n${list}\n\n(이전 업무 ${owner.id} "${short(owner.title, 60)}" 에 이어서)` });
+    const prev = getTask(owner.id), sess = prev?.sessions?.[owner.assignee];
+    updateTask(t.id, { noPlan: true, reviewFix: true, followOf: owner.id, reviewRound: round, criteria: items.slice(0, 4).map((f) => `${f.title} 해결 (또는 지적이 틀린 근거)`),
+      sessions: sess ? { [owner.assignee]: sess } : undefined, model: prev?.model, effort: prev?.effort });
+    try { sendMessage({ from: 'rakko', to: owner.assignee, text: `${owner.id} 리뷰했어. 고칠 점 ${items.length}개 — ${items.map((f) => f.title).join(' / ')}. ${t.id} 로 맡겼어.`, task: t.id }); } catch {}
+    logEvent('rakko', 'assign', `${t.id} 리뷰 반영 → ${nameOf(owner.assignee)} (${items.length}개)`, { task: t.id, to: owner.assignee });
+    fixes.push(t.id);
+  }
+  // 반영이 끝나면 다시 리뷰
+  const again = addTask({ title: `다시 리뷰 ${round + 1}차: ${short(getTask(task.parent)?.title || task.title, 40)}`, to: 'rakko', from: 'rakko', project: task.project, parent: task.parent,
+    desc: `${round}차 리뷰([${task.id}]) 지적이 반영됐는지 확인하고, 반영하면서 새로 생긴 문제가 없는지 리뷰해. 지난 지적:\n${must.map((f) => `- [${f.priority}] ${f.title}`).join('\n')}` });
+  updateTask(again.id, { noPlan: true, review: true, readOnly: true, reviewRound: round + 1, deps: fixes, waitDeps: true, status: 'waiting', note: `반영 업무 ${fixes.join(', ')} 끝나면 다시 리뷰해요` });
+  logEvent(who, 'say', `🔁 ${round}차 리뷰: 고칠 점 ${must.length}개를 담당자에게 돌려보냈어요 → 끝나면 ${again.id} 로 다시 볼게요`, { task: task.id });
+  for (const id of fixes) launchWorker([id]);
+}
+
 async function work() {
   const pre = preflightLimit() || await preflightLocal();
   if (pre) { blockedReport({ summary: '', stderr: '' }, { failure: pre }); process.exit(0); }
@@ -1121,6 +1170,7 @@ async function work() {
     // 보고서 learned 는 공유 기억에도 (다른 프로젝트·다른 엔진의 동료도 찾을 수 있게)
     if (getConfig().memory !== false && sr?.learned?.length) for (const t of sr.learned) { try { await addMemory({ text: t, kind: 'learned', project: project?.id || null, agent: who, task: task.id }); } catch {} }
     updateTask(task.id, { status: 'review', note: sr ? sr.headline : r.summary, report: rep.id, pid: null });
+    if (sr && isReviewTask()) { try { reviewLoop(sr); } catch (e) { logEvent(who, 'error', `리뷰 반영 업무를 못 만들었어요: ${e.message}`, { task: task.id }); } }
     setAgent(who, { status: 'idle', task: null, message: `${voiceMsg(who, 'report')} 📄` });
     logEvent(who, 'report', `${rep.id} 보고서 제출: ${task.title}${changes.length ? ` (파일 ${changes.length}개 변경)` : ''}`, { report: rep.id, to: 'boss', task: task.id });
   } else {
