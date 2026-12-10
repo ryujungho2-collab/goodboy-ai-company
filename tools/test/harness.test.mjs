@@ -780,3 +780,25 @@ test('반복 지시 — 정한 요일·시각이 되면 한 번만 지시를 넣
     assert.equal((await c.api('/api/schedules')).schedules.length, 0);
   } finally { await c.stop(); }
 });
+
+test('가벼운 응답 — 목록엔 보고서 본문을 빼고, 안 바뀌면 304, gzip, localhost(IPv6)도 바로 받는다', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '일', to: 'kongi', project: 'proj' });
+    const { r } = await untilReport(c, t.id);
+    const port = (await c.api('/api/remote')).port;
+    const lite = await (await fetch(`http://127.0.0.1:${port}/api/company?lite=1`)).json();
+    const lr = lite.reports.find((x) => x.id === r.id);
+    assert.equal(lr.body, undefined, '목록엔 본문 없음'); assert.ok(lr.v && lr.headline);
+    const full = await (await fetch(`http://127.0.0.1:${port}/api/report/${r.id}`)).json();
+    assert.ok(full.body && full.structured); assert.equal(full.v, lr.v, '같은 버전 표시');
+    const first = await fetch(`http://127.0.0.1:${port}/api/company?lite=1`, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(first.headers.get('content-encoding'), 'gzip');
+    const again = await fetch(`http://127.0.0.1:${port}/api/company?lite=1`, { headers: { 'if-none-match': first.headers.get('etag') } });
+    assert.equal(again.status, 304, '안 바뀌면 본문 없이 304');
+    const img = await fetch(`http://127.0.0.1:${port}/office/floor.webp`);
+    assert.match(img.headers.get('cache-control'), /max-age=86400/);
+    const t0 = Date.now(); const v6 = await fetch(`http://[::1]:${port}/api/office`).catch(() => null);
+    if (v6) { assert.equal(v6.status, 200); assert.ok(Date.now() - t0 < 1000, 'IPv6 localhost 도 바로'); }
+  } finally { await c.stop(); }
+});

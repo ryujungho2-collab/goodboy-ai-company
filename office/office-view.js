@@ -363,13 +363,26 @@
 
   function draw() {
     const cv = $("office-canvas"), ctx = cv.getContext("2d"), v = st.view;
+    // 바닥(1536×1024 그림을 줄여 그리기)은 비싸다 → 지금 화면 크기·배율로 한 번 그려 두고 매 프레임엔 복사만.
+    // 창 크기·카메라(확대·이동)가 바뀔 때만 다시 그린다. 밤·노을 색은 office-fx.js 가 위에 곱한다(그림 하늘과 이음매 없이)
+    const key = `${cv.width}x${cv.height}|${v.s}|${v.ox}|${v.oy}|${v.dpr}|${st.loaded}`;
+    if (st.bgKey !== key) {
+      const c = st.bg || (st.bg = document.createElement("canvas"));
+      c.width = cv.width; c.height = cv.height;
+      const b = c.getContext("2d");
+      b.fillStyle = BG; b.fillRect(0, 0, c.width, c.height);
+      if (st.loaded) {
+        b.setTransform(v.s * v.dpr, 0, 0, v.s * v.dpr, v.ox * v.dpr, v.oy * v.dpr);
+        b.imageSmoothingQuality = "high";
+        b.drawImage(st.imgs.floor, 0, 0, OFFICE_W, OFFICE_H);
+      }
+      st.bgKey = key;
+    }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = BG;                           // 밤·노을 색은 office-fx.js 가 위에 곱한다(그림 하늘과 이음매 없이)
-    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(st.bg, 0, 0);
     if (!st.loaded) return;
     ctx.setTransform(v.s * v.dpr, 0, 0, v.s * v.dpr, v.ox * v.dpr, v.oy * v.dpr);
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(st.imgs.floor, 0, 0, OFFICE_W, OFFICE_H);
     if (window.GB_FX) GB_FX.drawBack(ctx);        // 흘러가는 구름
     drawRing(ctx, false);
     // 깊이 순서(발끝 y)대로 — 책상·회의실 의자 등받이도 끼워 넣는다: 앉은 사람(발끝 = 등받이 아래끝 - 2)보다 나중,
@@ -448,7 +461,8 @@
 
   function frame(now) {
     st.raf = requestAnimationFrame(frame);
-    if (document.hidden || now - st.last < FRAME_MS) return;
+    // 탭을 안 보거나 사무실이 화면 밖이면 그리지 않는다. 다른 창을 보고 있을 땐(옆에 띄워만 둠) 초당 15번으로 아낀다
+    if (document.hidden || st.offscreen || now - st.last < (document.hasFocus() ? FRAME_MS : FRAME_MS * 2)) return;
     const dt = Math.min(0.1, (now - (st.last || now)) / 1000);
     st.last = now;
     OfficeLife.update(dt);
@@ -467,9 +481,9 @@
     subs: d.subs.map(s => ({ id: String(s.id), type: s.type || "", desc: s.desc || "", doing: I18N.act(s.doing) })),
   });
   async function load() {
-    if (document.hidden) return;
+    if (document.hidden || st.offscreen) return;
     try {
-      const res = await fetch("/api/office", { cache: "no-store" });
+      const res = await fetch("/api/office", { cache: "no-cache" });
       if (!res.ok) throw new Error(String(res.status));
       const body = await res.json();
       const people = (Array.isArray(body?.people) ? body.people : []).filter(d => d && (d.id || d.path || d.name)).map(norm);
@@ -564,6 +578,8 @@
     cv.addEventListener("mousemove", ev => { cv.style.cursor = hit(ev) ? "pointer" : window.GB_FX ? GB_FX.cursor() : "default"; });
     new ResizeObserver(layout).observe($("office-box"));
     document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+    // 휴대폰에서 아래 메뉴로 스크롤해 사무실이 안 보이면 그리기·읽기를 쉰다 (배터리·CPU)
+    if (window.IntersectionObserver) new IntersectionObserver((es) => { const was = st.offscreen; st.offscreen = !es[0].isIntersecting; if (was && !st.offscreen) { st.last = 0; load(); } }).observe(cv);
     loadImages();
     layout();
     bar();

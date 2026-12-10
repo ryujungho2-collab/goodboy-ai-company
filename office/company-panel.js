@@ -27,7 +27,7 @@
   const setCount = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
 
   const api = async (url, payload) => {
-    const res = await fetch(url, payload === undefined ? { cache: "no-store" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const res = await fetch(url, payload === undefined ? { cache: "no-cache" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || res.statusText);
     return j;
@@ -679,8 +679,16 @@
     }
     if (th.at(-1).from === "boss") box.append(el("p", "hint typing", `${agentName(r.from)}이(가) 답을 찾는 중… (프로젝트를 확인하느라 1~2분 걸릴 수 있어요)`));
   }
-  function openReport(id) {
-    const r = data.reports.find((x) => x.id === id); if (!r) return;
+  // 보고서 전체(본문 포함)는 열 때만 받는다 — 목록(/api/company?lite=1)엔 본문이 없다. 같은 버전(v)이면 다시 받지 않는다
+  const repFull = new Map();
+  async function fullReport(id) {
+    const lite = data?.reports.find((x) => x.id === id); if (!lite) return null;
+    const c = repFull.get(id); if (c && c.v === lite.v) return c;
+    const r = await api(`/api/report/${id}`); repFull.set(id, r); return r;
+  }
+  function openReport(id) { fullReport(id).then((r) => { if (r) showReport(r); }).catch((e) => toast(e.message, true)); }
+  function showReport(r) {
+    const id = r.id;
     openId = id; diffShown = false;
     const s = r.structured, minutes = r.kind === "minutes";
     $("rep-who").textContent = agentName(r.from); $("rep-who").style.background = agentColor(r.from);
@@ -948,12 +956,15 @@
   $("task-more").onclick = () => { filters.taskLimit += 60; renderTasks(); if ($("task-more").hidden) $("task-search").focus(); };
 
   // ---------- 불러오기 ----------
+  let lastCompany = "";
   async function load() {
     if (document.hidden) return;
-    try { data = await api("/api/company"); } catch { return; }
+    // 가벼운 목록(보고서 본문 없음) + 바뀐 게 없으면 다시 그리지 않는다 (서버가 ETag 로 304 를 주면 전송도 0)
+    let txt; try { const res = await fetch("/api/company?lite=1", { cache: "no-cache" }); if (!res.ok) return; txt = await res.text(); } catch { return; }
+    if (txt === lastCompany) return; lastCompany = txt; data = JSON.parse(txt);
     renderLimits(); renderAssignees(); renderPick(); renderModels(); renderScorecard(); renderRecent(); renderReports(); renderTasks();
     if (store.get("gb.tab", "order") === "memory") loadTeam();
-    if (openId && $("rep-dlg").open) { const r = data.reports.find((x) => x.id === openId); if (r) { if ((r.rewrittenAt || null) !== lastRewrite) openReport(r.id); else renderThread(r); } }
+    if (openId && $("rep-dlg").open) { const r = data.reports.find((x) => x.id === openId); if (r) { const c = repFull.get(r.id); if (!c || c.v !== r.v) openReport(r.id); else renderThread(c); } }
   }
   async function loadProjects() {
     try { projects = await api("/api/projects"); } catch { return; }

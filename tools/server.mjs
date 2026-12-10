@@ -2,6 +2,8 @@
 // Good Boy 사무실 서버 (외부 패키지 없음) — http://localhost:4321
 // 사무실 화면(office/)을 내주고, 회사 상태를 사무실 엔진 형식(/api/office)으로 바꿔 준다.
 import http from 'node:http';
+import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, ROSTER, nameOf, getTasks, getAgents, getEvents, getConfig, getReports, addTask, updateTask, updateReport,
@@ -22,9 +24,27 @@ const LISTEN = getConfig().remote ? '0.0.0.0' : '127.0.0.1';   // 휴대폰 접�
 const WEB = path.join(ROOT, 'office');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
-const send = (res, code, body, type = 'application/json; charset=utf-8') => {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+// 응답 보내기 — GET 응답은 ETag 를 붙여 안 바뀌었으면 304(본문 없음), 1KB 넘으면 gzip.
+// 그림(.webp·.png)은 하루 캐시, 화면 코드(.js·.css·.html)는 매번 ETag 로 확인(바뀌면 바로 반영).
+const ZIP = new Set(['application/json; charset=utf-8', 'text/javascript; charset=utf-8', 'text/css; charset=utf-8', 'text/html; charset=utf-8', 'image/svg+xml']);
+const send = (res, code, body, type = 'application/json; charset=utf-8', cache = 'no-cache') => {
+  const req = res.req;
+  let buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  const head = { 'Content-Type': type, 'Cache-Control': cache, Vary: 'Accept-Encoding' };
+  if (code === 200 && req?.method === 'GET') {
+    const etag = `W/"${createHash('sha1').update(buf).digest('base64url').slice(0, 20)}"`;
+    head.ETag = etag;
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, head); return res.end(); }
+  }
+  if (buf.length > 1024 && ZIP.has(type) && /\bgzip\b/.test(String(req?.headers['accept-encoding'] || ''))) { buf = gzipSync(buf, { level: 6 }); head['Content-Encoding'] = 'gzip'; }
+  head['Content-Length'] = buf.length;
+  res.writeHead(code, head);
+  res.end(buf);
+};
+// 화면 목록용 보고서 — 길고 열 때만 필요한 것(본문·구조화 내용·고쳐 쓰기 이력·diff 요약)은 빼고, 고침 표시(v)만 남긴다
+const liteReport = (r) => {
+  const { body, structured, rewrites, diffStat, ...rest } = r;
+  return { ...rest, headline: structured?.headline || '', verdict: structured?.verdict || '', v: createHash('sha1').update(JSON.stringify(r)).digest('base64url').slice(0, 12) };
 };
 const cut = (s, n) => { const a = Array.from(String(s || '').replace(/\s+/g, ' ').trim()); return a.length > n ? a.slice(0, n).join('') + '…' : a.join(''); };
 
@@ -84,7 +104,7 @@ function body(req, max = 1e6) {
   return new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > max) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(b || '{}')); } catch { ok({}); } }); });
 }
 
-http.createServer(async (req, res) => {
+const app = async (req, res) => {
   // 접속 확인 — 이 PC 안: 주소(Host)만 확인(DNS 리바인딩 방어) · 이 PC 밖: 원격 접속을 켰고 접속 키가 있을 때만 (tools/remote.mjs)
   const url = new URL(req.url, 'http://x');
   if (!gate(req, res, url, send)) return;
@@ -99,7 +119,8 @@ http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/config') return send(res, 200, { lang: 'ko' });
     if (req.method === 'GET' && url.pathname === '/api/company') {
       reapDeadTasks();
-      return send(res, 200, { company: getConfig().companyName, tasks: getTasks(), reports: getReports(), events: getEvents(120),
+      const lite = url.searchParams.get('lite') === '1';   // 화면 목록용 — 보고서 본문 빼고 (열 때 /api/report/:id)
+      return send(res, 200, { company: getConfig().companyName, tasks: getTasks(), reports: lite ? getReports().map(liteReport) : getReports(), events: getEvents(120),
         agents: getAgents(), limits: allLimits(), stats: agentStats() });
     }
     // ---------- 프로젝트 ----------
@@ -409,6 +430,8 @@ http.createServer(async (req, res) => {
     // 승인        = 결과를 받아들이고 업무를 '완료'로. 파일은 이미 바뀌어 있고 git 커밋은 하지 않는다.
     // 승인+커밋   = 위 + 이 업무에서 바뀐 파일만 골라 git 커밋 (다른 미커밋 변경은 건드리지 않는다).
     // 반려        = 업무를 '할 일'로 되돌리고 코멘트를 다음 지시에 붙인다. 바뀐 파일은 자동으로 되돌리지 않는다.
+    const fr = url.pathname.match(/^\/api\/report\/(R-\d+)$/);   // 보고서 한 개 전체 (화면이 열 때)
+    if (req.method === 'GET' && fr) { const r = getReports().find((x) => x.id === fr[1]); return r ? send(res, 200, { ...r, v: liteReport(r).v }) : send(res, 404, { error: '보고서 없음' }); }
     const m = url.pathname.match(/^\/api\/report\/(R-\d+)(\/ask|\/diff|\/follow|\/feedback|\/clarify)?$/);
     if (m) {
       const rep = getReports().find((x) => x.id === m[1]);
@@ -514,11 +537,15 @@ http.createServer(async (req, res) => {
       const rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
       const abs = path.join(WEB, rel);
       if (!abs.startsWith(WEB + path.sep) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) return send(res, 404, { error: 'not found' });
-      return send(res, 200, fs.readFileSync(abs), TYPES[path.extname(abs)] || 'application/octet-stream');
+      const ext = path.extname(abs);
+      return send(res, 200, fs.readFileSync(abs), TYPES[ext] || 'application/octet-stream', /^\.(webp|png)$/.test(ext) ? 'public, max-age=86400' : 'no-cache');
     }
     send(res, 404, { error: 'not found' });
   } catch (e) { send(res, 500, { error: e.message }); }
-}).listen(PORT, LISTEN, () => console.log(`Good Boy office → http://localhost:${PORT}${LISTEN === '0.0.0.0' ? ' (휴대폰 접속 켜짐)' : ''}`));
+};
+// Windows 는 localhost 를 IPv6(::1)로 먼저 찾는다 — IPv4 에서만 받으면 연결마다 0.2초씩 헛돈다. 두 주소 모두에서 받는다
+http.createServer(app).listen(PORT, LISTEN, () => console.log(`Good Boy office → http://localhost:${PORT}${LISTEN === '0.0.0.0' ? ' (휴대폰 접속 켜짐)' : ''}`));
+http.createServer(app).on('error', () => {}).listen(PORT, LISTEN === '0.0.0.0' ? '::' : '::1');
 startNotifier();
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
