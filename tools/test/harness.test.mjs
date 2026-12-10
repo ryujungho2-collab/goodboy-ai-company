@@ -757,3 +757,26 @@ test('실시간 스트림 — 새 사건이 생기면 SSE 로 바로 밀어 준�
     assert.match(buf, /event: ev\ndata: \{.*"type":"request"/);
   } finally { ac.abort(); await c.stop(); }
 });
+
+test('반복 지시 — 정한 요일·시각이 되면 한 번만 지시를 넣고, 지금 돌리기·지우기도 된다', async () => {
+  const c = await company({ env: { GB_SCHED_MS: '300' } });
+  try {
+    await assert.rejects(c.api('/api/schedules', { text: '점검', to: 'kongi', time: '25:00' }), /HH:MM/);
+    const now = new Date();
+    // 분이 바뀌기 직전이면 다음 분으로 (테스트가 경계에 걸리지 않게)
+    if (now.getSeconds() > 55) await sleep((61 - now.getSeconds()) * 1000);
+    const at = new Date(), hm2 = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+    const sc = await c.api('/api/schedules', { text: '의존성 보안 점검 [[write:audit.txt]]', to: 'kongi', project: 'proj', days: [at.getDay()], time: hm2 });
+    const t = await c.waitFor((s) => s.tasks.find((x) => x.schedule === sc.id), '예약 지시', 10000);
+    assert.match(t.title, /^⏰ 의존성 보안 점검/);
+    await untilReport(c, t.id);
+    await sleep(1200);
+    assert.equal((await c.state()).tasks.filter((x) => x.schedule === sc.id).length, 1, '같은 분에 두 번 안 넣음');
+    const list = (await c.api('/api/schedules')).schedules;
+    assert.ok(list[0].lastRun && list[0].next, '다음 시각');
+    const r = await c.api(`/api/schedules/${sc.id}/run`, {});
+    assert.equal((await c.task(r.id)).schedule, sc.id, '지금 한 번 돌리기');
+    await c.api(`/api/schedules/${sc.id}/delete`, {});
+    assert.equal((await c.api('/api/schedules')).schedules.length, 0);
+  } finally { await c.stop(); }
+});

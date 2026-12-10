@@ -15,6 +15,7 @@ import { sendMessage, recentMessages } from './team.mjs';
 import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
 import { sendNotify, startNotifier } from './notify.mjs';
 import { handleStream } from './stream.mjs';
+import { getSchedules, saveSchedule, removeSchedule, dueSchedules, nextRun } from './schedule.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
 const LISTEN = getConfig().remote ? '0.0.0.0' : '127.0.0.1';   // 휴대폰 접속을 켰을 때만 이 PC 밖에서 받는다
@@ -69,6 +70,16 @@ const gitA = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...a
 const gitRun = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 60000, windowsHide: true, maxBuffer: 50e6 },
   (e, o, er) => ok({ ok: !e, out: String(o || ''), err: String(er || e?.message || '').trim().slice(0, 300) })));
 function startWorker(taskId) { launchWorker([taskId]); }   // 서버를 꺼도 일은 계속된다 (launch.mjs)
+// 예약된 반복 지시를 한 번 넣는다 (사장님 지시와 똑같이, 업무에 schedule 표시)
+function runSchedule(sc) {
+  const project = sc.project && getProject(sc.project) ? sc.project : null;
+  const t = addTask({ title: cut(`⏰ ${sc.text.split('\n')[0]}`, 60), desc: sc.text, to: sc.to, from: 'boss', project });
+  updateTask(t.id, { noPlan: sc.to !== 'chiikawa' || undefined, schedule: sc.id, meeting: sc.meeting ? undefined : false });
+  logEvent('boss', 'request', `⏰ 반복 지시 ${t.id}${project ? ` [${getProject(project).name}]` : ''}: ${t.title}`, { task: t.id, to: sc.to });
+  setAgent(sc.to, { message: voiceMsg(sc.to, 'request') });
+  startWorker(t.id);
+  return t;
+}
 function body(req, max = 1e6) {
   return new Promise((ok) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > max) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(b || '{}')); } catch { ok({}); } }); });
 }
@@ -145,6 +156,17 @@ http.createServer(async (req, res) => {
       const mask = (v) => (v ? `${String(v).slice(0, 22)}…` : '');
       return send(res, 200, { enabled: n.enabled !== false, ntfy: n.ntfy || '', discord: mask(n.discord), telegram: n.telegram ? { chat: n.telegram.chat, token: mask(n.telegram.token) } : null,
         events: n.events || ['report', 'blocked', 'clarify'], url: n.url || '' });
+    }
+    // ⏰ 반복 지시 — 보기 · 만들기/고치기 · 지우기 · 지금 한 번 돌리기
+    if (url.pathname === '/api/schedules' && req.method === 'GET') return send(res, 200, { schedules: getSchedules().map((x) => ({ ...x, next: nextRun(x) })) });
+    if (url.pathname === '/api/schedules' && req.method === 'POST') {
+      try { return send(res, 200, saveSchedule(await body(req))); } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    const sm = url.pathname.match(/^\/api\/schedules\/(S-\w+)(\/run|\/delete)$/);
+    if (sm && req.method === 'POST') {
+      const sc = getSchedules().find((x) => x.id === sm[1]); if (!sc) return send(res, 404, { error: '예약 없음' });
+      if (sm[2] === '/delete') { removeSchedule(sc.id); return send(res, 200, { ok: true }); }
+      return send(res, 200, runSchedule(sc));
     }
     // 사내 메신저 — 직원끼리 주고받은 메시지·질문·답 보기, 사장님이 직원(또는 전체)에게 메시지 보내기
     if (req.method === 'GET' && url.pathname === '/api/team') {
@@ -500,3 +522,5 @@ http.createServer(async (req, res) => {
 startNotifier();
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
+// 반복 지시 — 30초마다 이번 분에 돌릴 예약 확인 (같은 분 두 번 없음)
+setInterval(() => { try { for (const sc of dueSchedules()) runSchedule(sc); } catch {} }, Number(process.env.GB_SCHED_MS || 30000));

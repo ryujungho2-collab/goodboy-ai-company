@@ -108,6 +108,17 @@
     </section>
 
     <section class="pane" data-pane="tasks">
+      <details class="sched" id="sched-box">
+        <summary>⏰ 반복 지시 <small id="sched-count"></small></summary>
+        <p class="o-hint">정한 요일·시각마다 지시를 자동으로 넣어요 (PC·서버가 켜져 있을 때). 예: 평일 09:00 의존성 보안 점검, 금요일 18:00 이번 주 변경 요약.</p>
+        <ul id="sched-list" class="brief"></ul>
+        <div class="sched-form">
+          <input id="sched-text" type="text" placeholder="무엇을? (예: npm audit 로 의존성 보안 점검하고 위험한 것만 보고)">
+          <div class="sched-row"><select id="sched-to" aria-label="누구에게"></select><select id="sched-proj" aria-label="프로젝트"></select><input id="sched-time" type="time" value="09:00" aria-label="시각"></div>
+          <div class="sched-days" id="sched-days"></div>
+          <button type="button" class="ghost sm" id="sched-add">예약하기</button>
+        </div>
+      </details>
       <div class="panel-filters" role="group" aria-label="업무 필터">
         <label class="filter-search">업무 검색<input id="task-search" type="search" placeholder="업무 번호, 제목 또는 담당자" aria-controls="tasks"></label>
         <label>업무 상태<select id="task-status" aria-controls="tasks"><option value="all">전체 상태</option><option value="todo">할 일</option><option value="doing">진행 중</option><option value="waiting">순서 대기</option><option value="review">보고 대기</option><option value="blocked">막힘</option><option value="done">완료</option><option value="canceled">취소됨</option></select></label>
@@ -233,6 +244,7 @@
   <div id="pd-impl" class="row"><select id="pd-proj"></select><input id="pd-goal" placeholder="무엇을 구현할지"><button type="button" class="primary" id="pd-go">구현 시작</button></div>
 </dialog>
 <script src="live.js"></script>
+<script src="voice.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="company-panel.js"></script>
 <script src="papers-panel.js"></script>

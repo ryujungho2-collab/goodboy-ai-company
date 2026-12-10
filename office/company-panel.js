@@ -1000,6 +1000,41 @@
   $("nt-test").onclick = async () => { try { const r = await api("/api/notify/test", {}); toast(r.failed?.length ? `일부 실패: ${r.failed.join(", ")}` : "시험 알림을 보냈어요 📱"); } catch (e) { toast(e.message, true); } };
   $("nt-topic").onclick = () => { const b = new Uint8Array(9); crypto.getRandomValues(b); $("nt-ntfy").value = "https://ntfy.sh/goodboy-" + [...b].map((x) => x.toString(36).padStart(2, "0")).join("").slice(0, 14); toast("새 주제를 만들었어요. 저장한 뒤 ntfy 앱에서 이 주제를 구독하세요"); };
 
+  // ---------- ⏰ 반복 지시 ----------
+  const DAYS = ["일", "월", "화", "수", "목", "금", "토"];
+  const dayText = (d) => d.length === 7 ? "매일" : d.join() === "1,2,3,4,5" ? "평일" : d.join() === "0,6" ? "주말" : d.map((x) => DAYS[x]).join("·");
+  let schedDays = [1, 2, 3, 4, 5];
+  function renderSchedForm() {
+    const to = $("sched-to"), pj = $("sched-proj");
+    if (data && !to.options.length) to.replaceChildren(...Object.values(data.agents).map((a) => new Option(a.id === "chiikawa" ? "🌳 팀장에게" : a.name, a.id)));
+    const keep = pj.value; pj.replaceChildren(new Option("회사 작업 폴더", ""), ...projects.map((p) => new Option(p.name, p.id))); pj.value = keep;
+    $("sched-days").replaceChildren(...DAYS.map((d, i) => { const b = el("button", "chip" + (schedDays.includes(i) ? " on" : ""), d); b.type = "button";
+      b.onclick = () => { schedDays = schedDays.includes(i) ? schedDays.filter((x) => x !== i) : [...schedDays, i].sort(); renderSchedForm(); }; return b; }));
+  }
+  async function loadSched() {
+    let r; try { r = await api("/api/schedules"); } catch { return; }
+    $("sched-count").textContent = r.schedules.length ? `· ${r.schedules.length}개` : "";
+    const ul = $("sched-list");
+    ul.replaceChildren(...r.schedules.map((sc) => {
+      const li = el("li"), nx = sc.next ? new Date(sc.next) : null;
+      li.append(el("span", "", `${dayText(sc.days)} ${sc.time} · ${agentName(sc.to)}${sc.project ? ` · ${projName(sc.project) || sc.project}` : ""} — ${sc.text}`),
+        el("small", "", nx ? `다음 ${nx.getMonth() + 1}/${nx.getDate()} ${String(nx.getHours()).padStart(2, "0")}:${String(nx.getMinutes()).padStart(2, "0")}` : "꺼짐"));
+      const run = el("button", "x", "▶"); run.type = "button"; run.title = "지금 한 번 돌리기";
+      run.onclick = async () => { try { const t = await api(`/api/schedules/${sc.id}/run`, {}); toast(`${t.id} 로 지금 시켰어요`); load(); } catch (e) { toast(e.message, true); } };
+      const del = el("button", "x", "×"); del.type = "button"; del.title = "지우기";
+      del.onclick = async () => { if (!confirm("이 반복 지시를 지울까요?")) return; await api(`/api/schedules/${sc.id}/delete`, {}); loadSched(); };
+      li.append(run, del); return li;
+    }));
+    renderSchedForm();
+  }
+  $("sched-box").ontoggle = () => { if ($("sched-box").open) loadSched(); };
+  $("sched-add").onclick = async () => {
+    try {
+      await api("/api/schedules", { text: $("sched-text").value, to: $("sched-to").value, project: $("sched-proj").value || null, days: schedDays, time: $("sched-time").value });
+      $("sched-text").value = ""; toast("예약했어요 ⏰"); loadSched();
+    } catch (e) { toast(e.message, true); }
+  };
+
   // ---------- 사내 메신저 ----------
   // 직원끼리 team_send(✉️) · team_ask(❓) · 답(💡)을 주고받은 기록. 사장님도 직원(또는 전체)에게 보낼 수 있다.
   let teamLast = "";
