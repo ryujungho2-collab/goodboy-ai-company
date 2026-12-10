@@ -1065,5 +1065,8 @@
 
   tab(store.get("gb.tab", "order"));
   loadProjects().then(load);
-  setInterval(load, 3000); setInterval(loadProjects, 10000);
+  // 실시간: 새 사건이 오면 바로 다시 읽는다(0.3초 모아서). 스트림이 끊겨도 되게 주기 읽기는 남겨 둔다
+  let liveT = null;
+  window.addEventListener("gb:event", () => { clearTimeout(liveT); liveT = setTimeout(load, 300); });
+  setInterval(load, 5000); setInterval(loadProjects, 10000);
 })();

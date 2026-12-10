@@ -470,3 +470,23 @@ ul.brief.mem li.empty { color: #a49d97; border: 0; }
 .nt-grid input { width: 100%; min-width: 0; }
 .nt-ev { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; font-size: 12px; }
 @media (max-width: 520px) { .nt-grid { grid-template-columns: 1fr; } }
+
+/* 🖥 라이브 창 (live.js) */
+#office-stage { position: relative; }
+.live-win { position: absolute; right: 12px; bottom: 12px; z-index: 3; width: min(420px, 46%); max-height: 46%; display: flex; flex-direction: column;
+  background: rgba(30, 26, 34, .88); color: #eee; border-radius: 12px; box-shadow: 0 6px 22px rgba(0, 0, 0, .25); backdrop-filter: blur(6px);
+  font: 11.5px/1.45 ui-monospace, "Cascadia Code", Consolas, "Malgun Gothic", monospace; overflow: hidden; transition: box-shadow .3s; }
+.live-win.pulse { box-shadow: 0 6px 22px rgba(0, 0, 0, .25), 0 0 0 2px rgba(240, 132, 156, .55); }
+.live-win.closed { max-height: 32px; width: auto; } .live-win.closed .live-list { display: none; }
+.live-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px; cursor: default; user-select: none; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.live-head b { color: #fff; font-size: 12px; } .live-who { color: #bbb; flex: 1; }
+.live-head button { background: none; border: 0; color: #ccc; cursor: pointer; font-size: 13px; padding: 0 4px; } .live-head button:hover { color: #fff; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: #777; } .live-dot.on { background: #4cd07d; box-shadow: 0 0 6px #4cd07d; }
+.live-list { list-style: none; margin: 0; padding: 6px 8px; overflow-y: auto; min-height: 60px; }
+.live-l { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; white-space: nowrap; animation: livein .25s ease; }
+.live-l time { color: #8a8590; } .live-l b { flex: none; } .live-l .ic { flex: none; width: 1.3em; text-align: center; }
+.live-l .tx { overflow: hidden; text-overflow: ellipsis; color: #ddd; }
+.live-l.t-error .tx { color: #ff9a9a; } .live-l.t-report .tx { color: #ffd78a; } .live-l.t-ask .tx, .live-l.t-answer .tx { color: #9fe3b8; }
+@keyframes livein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (max-width: 899px) { .live-win { width: calc(100% - 16px); right: 8px; bottom: 44px; max-height: 38%; } }
+@media (prefers-reduced-motion: reduce) { .live-l { animation: none; } }

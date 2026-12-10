@@ -739,3 +739,21 @@ test('자동 리뷰 루프 — 리뷰어 지적을 담당자에게 돌려보내 
     assert.match(dm.text, /고칠 점 1개/);
   } finally { await c.stop(); }
 });
+
+test('실시간 스트림 — 새 사건이 생기면 SSE 로 바로 밀어 준다', async () => {
+  const c = await company();
+  const ac = new AbortController();
+  try {
+    const port = (await c.api('/api/remote')).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/stream`, { signal: ac.signal });
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+    const got = (async () => { const t0 = Date.now(); while (Date.now() - t0 < 8000) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value); if (/"type":"request"/.test(buf)) return Date.now(); } return 0; })();
+    await sleep(500);
+    const sent = Date.now();
+    await c.api('/api/request', { text: '일', to: 'kongi', project: 'proj', run: false });
+    const at = await got;
+    assert.ok(at, '사건이 스트림으로 옴'); assert.ok(at - sent < 2000, `빨리 옴 (${at - sent}ms)`);
+    assert.match(buf, /event: ev\ndata: \{.*"type":"request"/);
+  } finally { ac.abort(); await c.stop(); }
+});

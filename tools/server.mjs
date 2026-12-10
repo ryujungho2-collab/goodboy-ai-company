@@ -14,6 +14,7 @@ import { addMemory, searchMemory, recentMemory, forgetMemory, memoryStats } from
 import { sendMessage, recentMessages } from './team.mjs';
 import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
 import { sendNotify, startNotifier } from './notify.mjs';
+import { handleStream } from './stream.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
 const LISTEN = getConfig().remote ? '0.0.0.0' : '127.0.0.1';   // 휴대폰 접속을 켰을 때만 이 PC 밖에서 받는다
@@ -82,6 +83,7 @@ http.createServer(async (req, res) => {
     if (!String(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'json only' });
   }
   try {
+    if (req.method === 'GET' && url.pathname === '/api/stream') return handleStream(req, res);   // 실시간 (SSE)
     if (req.method === 'GET' && url.pathname === '/api/office') return send(res, 200, officeSnapshot());
     if (req.method === 'GET' && url.pathname === '/api/config') return send(res, 200, { lang: 'ko' });
     if (req.method === 'GET' && url.pathname === '/api/company') {
