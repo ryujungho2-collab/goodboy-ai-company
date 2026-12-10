@@ -9,9 +9,11 @@ import readline from 'node:readline';
 import { addMemory, searchMemory, recentMemory } from './memory.mjs';
 import { sendMessage, inbox, teamStatus, ask, fmtMessages } from './team.mjs';
 import { logEvent, nameOf } from './lib.mjs';
+import { buildMap, mapText, findText } from './codemap.mjs';
 
 const AGENT = process.env.GB_AGENT || null, PROJECT = process.env.GB_PROJECT || null, TASK = process.env.GB_TASK || null;
 const CONSULT = process.env.GB_CONSULT === '1';
+const ROOT_DIR = process.env.GB_ROOT || null;   // 작업 폴더 (동시 작업이면 복사본)
 const ME = AGENT || 'boss';
 const fmt = (rows) => rows.length
   ? rows.map((m) => `#${m.id} ${m.text}  — ${m.agent ? nameOf(m.agent) : '사장님'}${m.project ? ` · ${m.project}` : ' · 회사 전체'} · ${m.at.slice(0, 10)}`).join('\n')
@@ -26,6 +28,12 @@ const TOOLS = [
       company_wide: { type: 'boolean', description: 'true 면 이 프로젝트가 아니라 회사 전체 기억으로' } }, required: ['text'] } },
   { name: 'memory_recent', description: '최근에 남겨진 공유 기억을 본다 (이 프로젝트 + 회사 전체).',
     inputSchema: { type: 'object', properties: { limit: { type: 'number', description: '최대 개수 (기본 10)' } } } },
+  ...(ROOT_DIR ? [
+    { name: 'code_map', description: '프로젝트 코드 지도: 파일마다 줄 수와 함수·클래스·내보내기 이름@줄번호. 파일을 열기 전에 먼저 봐서 어디를 읽을지 정해 (통째로 읽지 말고 그 줄 근처만). query 를 주면 관련 파일을 위로 올려 자세히 보여 준다.',
+      inputSchema: { type: 'object', properties: { query: { type: 'string', description: '찾는 것 (기능·이름·키워드)' } } } },
+    { name: 'code_find', description: '프로젝트 전체에서 정규식으로 찾아 "파일:줄: 내용" 으로 짧게 돌려준다 (파일당 4줄, 대소문자 무시). 위치를 찾을 때 파일을 통째로 읽는 대신 써.',
+      inputSchema: { type: 'object', properties: { pattern: { type: 'string', description: '찾을 정규식 (예: recentMessages|sendMessage)' } }, required: ['pattern'] } },
+  ] : []),
   { name: 'team_status', description: '지금 회사 동료들이 각각 무슨 일을 하는지 본다 (직원 id·이름·역할·엔진·현재 업무). 누구에게 묻거나 알릴지 정할 때 써.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'team_send', description: '동료에게(또는 to="all" 로 전체에게) 메시지를 보낸다. 기다리지 않는다. 쓰임: 내가 바꾼 것이 동료 일에 영향을 줄 때 알리기, 인계 메모, 겹치는 일 조율. 답이 꼭 필요하면 team_ask 를 써.',
@@ -48,6 +56,8 @@ async function call(name, a = {}) {
     return r.duplicate ? `이미 같은 기억이 있어요 (#${r.id}).` : `남겼어요 (#${r.id}).`;
   }
   if (name === 'memory_recent') return fmt(recentMemory({ project: PROJECT, limit: a.limit || 10 }));
+  if (name === 'code_map') return mapText(buildMap(ROOT_DIR, PROJECT || 'workspace'), { query: a.query || '' });
+  if (name === 'code_find') return findText(ROOT_DIR, a.pattern);
   if (name === 'team_status') return `${teamStatus()}\n(나: ${AGENT || '사장님'})`;
   if (name === 'team_send') { const id = sendMessage({ from: ME, to: String(a.to || ''), text: a.text, task: TASK }); return `보냈어요 (#${id} → ${a.to === 'all' ? '모두' : nameOf(a.to)}).`; }
   if (name === 'team_inbox') { const rows = inbox(ME); return rows.length ? fmtMessages(rows) : '새 메시지가 없어요.'; }

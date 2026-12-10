@@ -437,11 +437,11 @@ function outputCapArgs() {
 // team_ask 는 동료 세션이 답할 때까지 몇 분 기다리므로 도구 시간 제한을 넉넉히 준다 (기본 60~100초라 모자람).
 const memoryOn = () => engine !== 'prospero' && getConfig().memory !== false;
 const CONSULT_MODE = !!flag('--consult');
-const OFFICE_TOOLS = ['memory_search', 'memory_add', 'memory_recent', 'team_status', 'team_send', 'team_inbox', ...(CONSULT_MODE ? [] : ['team_ask'])];
+const OFFICE_TOOLS = ['code_map', 'code_find', 'memory_search', 'memory_add', 'memory_recent', 'team_status', 'team_send', 'team_inbox', ...(CONSULT_MODE ? [] : ['team_ask'])];
 const TOOL_TIMEOUT_SEC = () => (Number(getConfig().teamAskTimeoutMin || 6) + 1) * 60;
 function memoryServer() {
   return { command: process.execPath, args: ['--no-warnings', path.join(ROOT, 'tools', 'office-mcp.mjs')],
-    env: { GB_AGENT: who, GB_PROJECT: project?.id || '', GB_TASK: task.id, GB_DATA: DATA, ...(CONSULT_MODE ? { GB_CONSULT: '1' } : {}),
+    env: { GB_AGENT: who, GB_PROJECT: project?.id || '', GB_TASK: task.id, GB_DATA: DATA, GB_ROOT: cwd, ...(CONSULT_MODE ? { GB_CONSULT: '1' } : {}),
       ...(FAKE ? { GB_FAKE_ENGINE: '1', ...(process.env.GB_FAKE_LOG ? { GB_FAKE_LOG: process.env.GB_FAKE_LOG } : {}) } : {}) } };
 }
 function memoryArgs() {

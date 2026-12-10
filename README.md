@@ -136,6 +136,8 @@ Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁
 - 도구 출력 상한: Claude `BASH_MAX_OUTPUT_LENGTH`·`MAX_MCP_OUTPUT_TOKENS`, Codex `tool_output_token_limit`, Gemini `tools.truncateToolOutputThreshold` (기본 1만2천 자)
 - 회의 2라운드는 파일을 열지 않고, 팀장 분배는 브리핑·README 위주로 짧게
 - 이미 있던 장치: 반려·이어서 시키기·리뷰 반영은 지난 세션 이어가기, 프로젝트 브리핑·공유 기억, 회의는 큰 지시만, 회의 발언은 추론 낮게
+- **🗺️ 코드 지도** (`tools/codemap.mjs`): 프로젝트 파일마다 줄 수와 함수·클래스 이름@줄을 미리 뽑아 둡니다 (git 상태가 바뀔 때만 다시, 3천 개 파일 1초).
+  모든 엔진이 회사 도구 `code_map`(관련 파일 위로) · `code_find`(파일:줄만 짧게)로 써서, 파일을 통째로 열지 않고 위치를 찾습니다.
 - **직원 탭 → 🪙 토큰 사용**: 업무·분배·회의·동료 상담·논문별, 직원별로 캐시 안 된 입력(진한 막대)과 캐시된 입력(연한 막대)
 
 ## 사무실 연출

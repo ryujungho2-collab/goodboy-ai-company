@@ -823,3 +823,20 @@ test('토큰 아끼기 — 지시에 탐색 규칙, 엔진마다 도구 출력 �
     assert.ok(tok.total.in > 0 && tok.total.uncached === tok.total.in - tok.total.cached);
   } finally { await c.stop(); }
 });
+
+test('코드 지도 — code_map 은 파일·함수@줄을, code_find 는 파일:줄만 짧게 돌려준다', async () => {
+  const c = await company();
+  fs.writeFileSync(path.join(c.proj, 'api.js'), 'export function loginUser(id) {\n  return id;\n}\nexport class SessionStore {}\nconst refreshToken = async () => 1;\n');
+  const m = mcp({ ...c.env, GB_AGENT: 'usagi', GB_PROJECT: 'proj', GB_ROOT: c.proj });
+  try {
+    const names = (await m.rpc('tools/list')).result.tools.map((x) => x.name);
+    assert.ok(names.includes('code_map') && names.includes('code_find'));
+    const map = (await m.tool('code_map', { query: 'session login' })).content[0].text;
+    assert.match(map, /api\.js \[\d+\] loginUser@1 SessionStore@4 refreshToken@5/);
+    const found = (await m.tool('code_find', { pattern: 'refreshToken' })).content[0].text;
+    assert.equal(found.trim(), 'api.js:5: const refreshToken = async () => 1;');
+    const none = mcp({ ...c.env, GB_AGENT: 'usagi' });
+    assert.ok(!(await none.rpc('tools/list')).result.tools.some((x) => x.name === 'code_map'), '작업 폴더가 없으면 코드 도구 없음');
+    none.close();
+  } finally { m.close(); await c.stop(); }
+});
