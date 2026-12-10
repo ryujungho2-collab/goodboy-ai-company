@@ -275,7 +275,7 @@ ${context()}${briefText()}
 ${task.desc && task.desc !== task.title ? task.desc : ''}
 ${task.feedback ? `\n사장님/팀장의 수정 요청: ${task.feedback}\n` : ''}${criteriaText()}${task.from === 'boss' || task.followOf ? recentContext() : ''}${isReviewTask() ? reviewDiff() + REVIEW_RULES : ''}
 ${attachments()}
-${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${RULES}
+${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${TOKEN_RULES}${RULES}
 ${voiceRule(who)}`;
 }
 // 지난 세션에 이어 보낼 짧은 지시 — 프로젝트 설명·첨부는 세션에 이미 있다
@@ -310,7 +310,7 @@ ${task.desc || task.title}
 ${attachments()}`;
   const voice = `말투: ${VOICE[who]?.guide || ''}
 - 회의 발언이니 보고서 형식·인사말 없이 바로 본론. 말투는 살리되 내용은 또렷하게.
-- 파일은 고치지 마(읽기만). 프로젝트 탐색은 필요한 만큼만 짧게.`;
+- 파일은 고치지 마(읽기만). ${round <= 1 ? '프로젝트는 파일 3~5개 안에서 필요한 부분만 짧게 봐 (통째로 읽지 마).' : '이번엔 파일을 열지 마 — 앞 라운드 의견에만 답해.'}`;
   if (round <= 1) return `${head}
 
 네 의견을 4~7줄로 말해:
@@ -351,7 +351,7 @@ ${attachments()}
 ${team}
 - chiikawa: 치이카와(너) — 아주 작은 일이면 직접
 ${off.length ? `\n지금 사용 한도가 바닥나서 맡길 수 없는 직원 (절대 배정하지 마): ${off.join(', ')}\n` : ''}${tr ? `\n방금 회의 평상에서 한 회의 내용 (이걸 바탕으로 결정해):\n${transcriptText(tr)}\n` : ''}
-${tr ? '회의에서 나온 의견을 반영해서' : '프로젝트를 필요한 만큼만 훑어보고(파일 수정 금지),'} 업무를 1~4개로 나눠.
+${tr ? '회의에서 나온 의견을 반영해서' : '프로젝트는 브리핑·README 를 먼저 보고, 필요하면 파일 몇 개의 필요한 부분만 짧게 훑어보고(파일 수정 금지 · 통째로 읽지 마 · 실제 조사는 맡을 직원이 한다),'} 업무를 1~4개로 나눠.
 토큰을 아껴야 해: 직원 한 명이 움직일 때마다 비용이 크게 들어. 꼭 필요한 만큼만 나눠.
 - 한두 파일로 끝나는 자잘한 일(오타·문구·설정값·작은 버그·짧은 문서)은 쪼개지 말고 kongi 한 명에게 1개로 맡겨.
 - 일이 작으면 업무는 1개. 여러 명이 필요한 건 서로 다른 전문성이 정말 필요할 때만.
@@ -411,6 +411,26 @@ const FAKE = process.env.GB_FAKE_ENGINE === '1';
 const launch = (bin, args, opts) => FAKE
   ? spawn(process.execPath, [path.join(ROOT, 'tools', 'fake-engine.mjs'), engine, ...args], { cwd: opts.cwd, stdio: opts.stdio, windowsHide: true, env: opts.env })
   : spawn(bin, args, opts);
+// ---------- 토큰 아끼기 ----------
+// 에이전트는 도구를 한 번 쓸 때마다 그때까지의 대화 전체를 다시 읽는다 → 한 번 크게 읽은 파일·출력은 이후 모든 단계의 비용이 된다.
+// 실제 기록: 업무 하나에 34~84번 왕복, 한 번에 2~3만 자짜리 파일을 통째로 읽는 일이 많았다.
+const TOKEN_RULES = `
+토큰 아끼기 (읽은 내용은 이후 모든 단계에 다시 실려 비용이 계속 든다):
+- 파일은 통째로 읽지 말고, 검색(grep -n 등)으로 위치를 찾은 뒤 필요한 범위만 읽어 (offset·limit, 한 번에 200줄 이내). 같은 파일을 다시 처음부터 읽지 마.
+- 명령 출력은 head·tail·필터로 줄여서 봐. 빌드·테스트 로그는 실패한 부분만.
+- node_modules·dist·build·.git·잠금 파일(package-lock 등)·로그·이미지, ~/.claude·~/.codex·~/.gemini 같은 도구 설정 폴더는 열지 마.
+- 프로젝트 브리핑·공유 기억에 있는 사실은 다시 찾아보지 마. 할 일에 필요한 만큼만 보고 바로 고쳐.
+- 여러 파일을 볼 땐 도구를 한꺼번에 불러 한 단계에 끝내.
+`;
+// 도구 출력 상한 (글자 수, config.toolOutputLimit · 기본 12000 · 0 이면 끔) — 엔진마다 공식 설정으로 넘긴다
+const OUT_LIMIT = () => Math.max(0, Number(getConfig().toolOutputLimit ?? 12000));
+function outputCapArgs() {
+  const n = OUT_LIMIT(); if (!n) return { args: [], env: {} };
+  if (engine === 'claude') return { args: [], env: { BASH_MAX_OUTPUT_LENGTH: String(n), MAX_MCP_OUTPUT_TOKENS: String(Math.ceil(n / 3)) } };
+  if (engine === 'codex') return { args: ['-c', `tool_output_token_limit=${Math.ceil(n / 3)}`], env: {} };   // 토큰 ≈ 글자/3 (한글 섞임)
+  return { args: [], env: {} };   // Gemini 는 직원 전용 홈 settings.json 의 tools.truncateToolOutputThreshold
+}
+
 // ---------- 회사 MCP (공유 기억 + 사내 메신저) ----------
 // 모든 엔진(Claude·Codex·Gemini)에 같은 회사 도구(tools/office-mcp.mjs)를 붙인다. Prospero 는 MCP 를 못 써서 빠진다.
 // 누가·어느 프로젝트·어느 업무인지는 환경 변수로 넘긴다. config.json 의 memory: false 면 끈다.
@@ -451,7 +471,8 @@ function geminiHome(m) {
   fs.mkdirSync(dir, { recursive: true });
   const readJ = (f) => { try { return JSON.parse(fs.readFileSync(path.join(real, f), 'utf8')); } catch { return {}; } };
   const user = readJ('settings.json');
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), office: { ...m, trust: true } } }, null, 2));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), office: { ...m, trust: true } },
+    ...(OUT_LIMIT() ? { tools: { ...(user.tools || {}), truncateToolOutputThreshold: OUT_LIMIT() } } : {}) }, null, 2));
   const trust = { ...readJ('trustedFolders.json') };
   // 신뢰 안 된 폴더에선 Gemini 가 MCP 를 끈다 → 이번 작업 폴더만 신뢰로 추가
   for (const d of [cwd, ...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])]) trust[path.resolve(d)] = 'TRUST_FOLDER';
@@ -566,9 +587,10 @@ async function runSession(full, follow, opts = {}) {
   saveSession(r); logUsage(r);
   return r;
 }
-function logUsage(r) {
+// kind: work(업무) · plan(분배) · meeting(회의) · consult(동료 상담) · paper(논문) — 어디에 썼는지 나눠 본다
+function logUsage(r, kind = 'work') {
   const u = r?.usage; if (!u || !(u.in || u.out)) return;
-  logEvent(who, 'usage', `토큰 입력 ${kTok(u.in)}(캐시 ${kTok(u.cached)}) · 출력 ${kTok(u.out)}${r.resumed ? ' · 세션 이어감' : ''}`, { task: task.id, in: u.in, cached: u.cached, out: u.out, resumed: r.resumed });
+  logEvent(who, 'usage', `토큰 입력 ${kTok(u.in)}(캐시 ${kTok(u.cached)}) · 출력 ${kTok(u.out)}${r.resumed ? ' · 세션 이어감' : ''}`, { task: task.id, in: u.in, cached: u.cached, out: u.out, resumed: r.resumed, kind });
 }
 
 // 회의 발언 중에는 파일을 읽어도 '회의 중' 상태를 유지한다 (평상을 떠나지 않게)
@@ -592,7 +614,8 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
     // 보고서를 받는 실행이면 최종 답 모양을 스키마로 강제 (지원하는 엔진만)
     const cbin = engine === 'claude' && !FAKE ? claudeBin() : null, direct = FAKE || !!cbin || process.platform !== 'win32';
     const schema = report && !noSchema && useSchema() && (engine === 'codex' || (engine === 'claude' && direct));
-    const mem = memoryArgs(), env = mem.env ? { ...process.env, ...mem.env } : undefined;
+    const mem = memoryArgs(), cap = outputCapArgs();
+    const env = mem.env || Object.keys(cap.env).length ? { ...process.env, ...(mem.env || {}), ...cap.env } : undefined;
     if (engine === 'prospero') {
       const args = ['run', '-C', cwd, '-c', prosperoIni(), '-m', `local/${myModel || model || ROSTER[who].model}`, ...(readOnly ? ['-r', 'readonly'] : []),
         ...(getConfig().prosperoState ? ['--state', getConfig().prosperoState] : []), ...(resume ? ['--resume', resume] : []), capArg(String(prompt))];
@@ -600,11 +623,11 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
     } else if (engine === 'codex' && resume) {
       // 지난 세션 이어가기 — exec resume 에는 -s/-C 가 없어서 샌드박스는 설정값으로, 폴더는 cwd 로 준다
       const args = ['exec', 'resume', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${readOnly ? 'read-only' : 'workspace-write'}`, ...(schema ? ['--output-schema', schemaFile()] : []),
-        '-o', outFile, ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, resume, '-'];
-      child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        '-o', outFile, ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, ...cap.args, resume, '-'];
+      child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     } else if (engine === 'codex') {
-      const args = ['exec', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, '-'];
-      child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const args = ['exec', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, ...cap.args, '-'];
+      child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     } else if (engine === 'gemini') {
       // 지시는 stdin 으로, -p 는 짧은 안내만 (Gemini CLI 는 -p 내용을 stdin 뒤에 붙인다)
       const gModel = model || getConfig().geminiModel || 'gemini-3.8-flash';
@@ -829,6 +852,7 @@ async function plan(opts = {}) {
   if (!meet && !opts.people) logEvent('chiikawa', 'say', '작은 일이니까… 회의 없이 바로 나눌게…!', { task: task.id });
   const tr = meet?.messages?.length ? meet.messages : null;
   const r = await runAny(planPrompt(tr), { readOnly: true });
+  logUsage(r, 'plan');
   for (const a of meet?.people || []) setAgent(a, { status: 'idle', task: null, message: '회의 끝! 이제 일하러 가자~' });
   let parsed = null;
   try { parsed = JSON.parse((r.summary.match(/\{[\s\S]*\}/) || [''])[0]); } catch {}
@@ -1320,6 +1344,7 @@ JSON 하나만 출력:
  "glossary":[{"term":"","meaning":""}],"greeting":"말투 첫인사","closing":"말투 한마디"}
 ${voice}`;
   const r = await runAny(prompt, { readOnly: true });
+  logUsage(r, 'paper');
   fs.writeFileSync(flag('--out'), r.summary || '');
   process.exit(0);
 }
@@ -1442,12 +1467,13 @@ ${context()}
 ${task.desc && task.desc !== task.title ? `그 업무 내용: ${short(task.desc, 1200)}\n` : ''}
 질문: ${q.text}
 
-필요하면 프로젝트 파일을 읽고(수정 금지), 공유 기억(memory_search)도 찾아봐.
+필요하면 프로젝트 파일의 필요한 부분만 읽고(수정 금지 · 통째로 읽지 마), 공유 기억(memory_search)도 찾아봐.
 - 결론을 첫 문장에. 그다음 근거와 구체적인 방법(파일·함수·명령)을 3~12줄로.
 - 확인한 것과 추측을 구분해. 모르면 모른다고 하고, 누가 알 것 같은지 말해.
 - 동료가 바로 쓸 수 있게 써. JSON 말고 글로.
 말투: ${VOICE[who]?.guide || ''} (말투는 어미에만, 내용은 또렷하게)`;
   const r = await runAny(prompt, { readOnly: true });
+  logUsage(r, 'consult');
   const text = (r.summary || '').trim();
   fs.writeFileSync(flag('--out'), text);
   if (!busy) setAgent(who, { status: 'idle', task: null, message: text ? `${nameOf(q.from)}한테 답해 줬어요 💡` : '답을 못 만들었어요…' });
@@ -1460,6 +1486,7 @@ async function opinion() {
   try { ctx = JSON.parse(fs.readFileSync(flag('--ctx'), 'utf8')); } catch {}
   setAgent(who, { status: 'meeting', task: task.id, message: meetRound <= 1 ? '음… 생각해 볼게요…' : '다들 의견 들어보니…' });
   const r = await runAny(meetingPrompt(meetRound, ctx), { readOnly: true });
+  logUsage(r, 'meeting');
   const text = (r.summary || '').trim();
   if (text) {
     fs.writeFileSync(flag('--out'), text);

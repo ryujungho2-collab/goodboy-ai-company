@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, ROSTER, nameOf, getTasks, getAgents, getEvents, getConfig, getReports, addTask, updateTask, updateReport,
-         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf, launchReady, saveConfig } from './lib.mjs';
+         logEvent, setAgent, voiceMsg, launchWorker, reapDeadTasks, getPapers, getPaper, addPaper, updatePaper, PAPERS_DIR, getProjects, getProject, addProject, removeProject, setProjectCheck, addProjectBrief, removeProjectBrief, agentStats, sessionTranscript, DATA, setAgentSettings, MODEL_RE, validEffort, EFFORTS, engineOf, launchReady, saveConfig, tokenUsage } from './lib.mjs';
 import { cachedInfo, discover, pickFolder, openFolder } from './projects.mjs';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { tree, search, preview, saveAttachment, attachmentPath, IMG } from './files.mjs';
@@ -178,6 +178,7 @@ const app = async (req, res) => {
       return send(res, 200, { enabled: n.enabled !== false, ntfy: n.ntfy || '', discord: mask(n.discord), telegram: n.telegram ? { chat: n.telegram.chat, token: mask(n.telegram.token) } : null,
         events: n.events || ['report', 'blocked', 'clarify'], url: n.url || '' });
     }
+    if (req.method === 'GET' && url.pathname === '/api/tokens') return send(res, 200, tokenUsage(Math.min(3650, Number(url.searchParams.get("days")) || 7)));
     // ⏰ 반복 지시 — 보기 · 만들기/고치기 · 지우기 · 지금 한 번 돌리기
     if (url.pathname === '/api/schedules' && req.method === 'GET') return send(res, 200, { schedules: getSchedules().map((x) => ({ ...x, next: nextRun(x) })) });
     if (url.pathname === '/api/schedules' && req.method === 'POST') {

@@ -505,3 +505,14 @@ details.sched summary { cursor: pointer; font-weight: 700; color: #5A3E48; }
 .sched-days { display: flex; gap: 4px; flex-wrap: wrap; }
 .sched-days .chip { border: 1px solid #eadfd8; background: #fff; border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; }
 .sched-days .chip.on { background: #FFE9F0; border-color: #F0849C; color: #C2506C; font-weight: 700; }
+
+/* 🪙 토큰 사용 — 한 가지 색의 진하기: 진함 = 캐시 안 된 입력, 연함 = 캐시된 입력 */
+.tok-legend { display: flex; gap: 12px; font-size: 11.5px; color: #8b8580; margin: 6px 0 2px; } .tok-legend span { display: inline-flex; gap: 4px; align-items: center; }
+.tok-legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.sw.u, .tok-bar .u { background: #C2506C; } .sw.c, .tok-bar .c { background: #F6C9D6; }
+.tok-list { margin: 6px 0 12px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+.tok-row { display: grid; grid-template-columns: 84px 1fr auto; gap: 8px; align-items: center; cursor: default; }
+.tok-name { display: flex; align-items: center; gap: 4px; color: #3b3430; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tok-bar { display: flex; gap: 2px; height: 10px; align-items: stretch; }
+.tok-bar i { display: block; min-width: 0; border-radius: 0; } .tok-bar i:first-child { border-radius: 4px 0 0 4px; } .tok-bar i:last-child { border-radius: 0 4px 4px 0; }
+.tok-num { color: #6b6460; font-variant-numeric: tabular-nums; font-size: 11.5px; }

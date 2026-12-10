@@ -148,6 +148,11 @@
     <section class="pane" data-pane="team">
       <h2>📊 성적표 <small>모델·역할을 데이터로 고르기</small></h2>
       <div id="scorecard"></div>
+      <h2>🪙 토큰 사용 <small id="tok-sum"></small></h2>
+      <div class="seg" id="tok-days"><button data-d="1">오늘</button><button data-d="7" class="on">7일</button><button data-d="30">30일</button><button data-d="3650">전체</button></div>
+      <div class="tok-legend"><span><i class="sw u"></i>캐시 안 된 입력 (한도를 많이 씀)</span><span><i class="sw c"></i>캐시된 입력</span></div>
+      <div id="tok-kind" class="tok-list" role="table" aria-label="종류별 토큰"></div>
+      <div id="tok-agent" class="tok-list" role="table" aria-label="직원별 토큰"></div>
       <h2><span data-i18n="side.people">직원들</span> <small id="office-count"></small></h2>
       <p class="o-hint" data-i18n="side.hint"></p>
       <ul id="office-people"></ul>

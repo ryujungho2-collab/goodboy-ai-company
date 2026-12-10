@@ -105,6 +105,7 @@ node --test tools/test/harness.test.mjs
 | `teamAskMax` | `3` | 업무 하나에서 동료에게 물을 수 있는 횟수 |
 | `teamAskTimeoutMin` | `6` | 동료 답을 기다리는 시간 |
 | `reviewRounds` | `2` | 자동 리뷰 → 수정을 몇 번까지 돌릴지 (`0` 이면 끔) |
+| `toolOutputLimit` | `12000` | 도구 출력(명령 결과 등) 상한 글자 수 — 엔진마다 공식 설정으로 넘김 (`0` 이면 끔) |
 
 ## 공유 기억 (모든 AI 직원이 함께 쓰는 기억)
 
@@ -126,6 +127,16 @@ Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁
 | `memory` | `true` | `false` 면 기억 도구를 붙이지 않음 |
 | `memoryEmbedUrl` | `http://localhost:11434/v1/` | 임베딩 서버 (OpenAI 호환) |
 | `memoryEmbedModel` | `bge-m3` | 임베딩 모델 |
+
+## 토큰 아끼기
+
+에이전트는 도구를 한 번 쓸 때마다 그때까지의 대화 전체를 다시 읽어서, 한 번 크게 읽은 파일·출력이 이후 모든 단계의 비용이 됩니다
+(실제 기록: 업무 하나에 34~84번 왕복, 2~3만 자짜리 파일을 통째로 읽기, 도구 설정 폴더까지 읽기).
+- 모든 업무 지시에 탐색 규칙: 검색으로 위치를 찾고 필요한 범위만 읽기, 출력은 줄여서, node_modules·로그·도구 설정 폴더는 열지 않기, 브리핑·공유 기억에 있는 건 다시 찾지 않기
+- 도구 출력 상한: Claude `BASH_MAX_OUTPUT_LENGTH`·`MAX_MCP_OUTPUT_TOKENS`, Codex `tool_output_token_limit`, Gemini `tools.truncateToolOutputThreshold` (기본 1만2천 자)
+- 회의 2라운드는 파일을 열지 않고, 팀장 분배는 브리핑·README 위주로 짧게
+- 이미 있던 장치: 반려·이어서 시키기·리뷰 반영은 지난 세션 이어가기, 프로젝트 브리핑·공유 기억, 회의는 큰 지시만, 회의 발언은 추론 낮게
+- **직원 탭 → 🪙 토큰 사용**: 업무·분배·회의·동료 상담·논문별, 직원별로 캐시 안 된 입력(진한 막대)과 캐시된 입력(연한 막대)
 
 ## 사무실 연출
 

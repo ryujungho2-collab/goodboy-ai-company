@@ -802,3 +802,24 @@ test('가벼운 응답 — 목록엔 보고서 본문을 빼고, 안 바뀌면 3
     if (v6) { assert.equal(v6.status, 200); assert.ok(Date.now() - t0 < 1000, 'IPv6 localhost 도 바로'); }
   } finally { await c.stop(); }
 });
+
+test('토큰 아끼기 — 지시에 탐색 규칙, 엔진마다 도구 출력 상한, 분배·업무 토큰이 종류별로 쌓인다', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '일 [[plan:usagi,rakko]]', to: 'chiikawa', project: 'proj' });
+    await c.waitFor((s) => { const k = s.tasks.filter((x) => x.parent === t.id && !x.reviewFix && !/다시 리뷰/.test(x.title)); return k.length === 2 && k.every((x) => ['review', 'done'].includes(x.status)); }, '업무 끝', 40000);
+    const s2 = await c.api('/api/request', { text: '디자인', to: 'shisa', project: 'proj' });
+    await untilReport(c, s2.id);
+    const calls = c.calls();
+    const w = calls.find((x) => x.kind === 'work' && x.engine === 'claude');
+    assert.match(w.prompt, /토큰 아끼기[\s\S]*통째로 읽지 말고/);
+    assert.equal(w.cap, '12000', 'Claude: BASH_MAX_OUTPUT_LENGTH');
+    assert.equal(calls.find((x) => x.engine === 'codex').cap, '4000', 'Codex: tool_output_token_limit');
+    assert.equal(calls.find((x) => x.engine === 'gemini').cap, 12000, 'Gemini: tools.truncateToolOutputThreshold');
+    assert.match(calls.find((x) => x.kind === 'plan').prompt, /통째로 읽지 마/, '팀장 분배도 짧게 훑기');
+    const tok = await c.api('/api/tokens?days=1');
+    const kinds = tok.byKind.map((k) => k.key);
+    assert.ok(kinds.includes('plan') && kinds.includes('work'), kinds.join(','));
+    assert.ok(tok.total.in > 0 && tok.total.uncached === tok.total.in - tok.total.cached);
+  } finally { await c.stop(); }
+});

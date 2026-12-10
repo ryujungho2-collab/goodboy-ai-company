@@ -426,3 +426,21 @@ export function setAgentSettings(id, { model, effort } = {}) {
   });
   return { model, effort };
 }
+
+// ---------- 토큰 사용 집계 (화면 🪙) ----------
+// 활동 로그의 usage 사건(업무·분배·회의·상담·논문)을 최근 days 일 동안 종류별·직원별로 더한다.
+// uncached = 입력 − 캐시 읽기: 한도·비용을 실제로 많이 먹는 부분.
+export function tokenUsage(days = 7) {
+  const since = Date.now() - days * 864e5;
+  let lines = []; try { lines = fs.readFileSync(FILES.events, 'utf8').split('\n'); } catch {}
+  const add = (m, k, e) => { const v = m[k] || (m[k] = { runs: 0, in: 0, cached: 0, out: 0 }); v.runs++; v.in += e.in || 0; v.cached += e.cached || 0; v.out += e.out || 0; };
+  const kind = {}, agent = {}, total = {};
+  for (const l of lines) {
+    if (!l.includes('"type":"usage"')) continue;
+    let e; try { e = JSON.parse(l); } catch { continue; }
+    if (new Date(e.ts) < since) continue;
+    add(kind, e.kind || 'work', e); add(agent, e.agent, e); add(total, 'all', e);
+  }
+  const list = (m) => Object.entries(m).map(([k, v]) => ({ key: k, ...v, uncached: v.in - v.cached })).sort((a, b) => b.in - a.in);
+  return { days, total: total.all ? { ...total.all, uncached: total.all.in - total.all.cached } : null, byKind: list(kind), byAgent: list(agent) };
+}

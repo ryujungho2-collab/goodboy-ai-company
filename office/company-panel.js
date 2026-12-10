@@ -55,7 +55,7 @@
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
     store.set("gb.tab", name);
     if (name === "projects") loadDiscover();
-    if (name === "team") { loadRemote(); loadNotify(); }
+    if (name === "team") { loadRemote(); loadNotify(); loadTokens(); }
     if (name === "memory") { loadMemory(); loadTeam(); }
   }
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
@@ -975,6 +975,36 @@
     try { discovered = await api("/api/discover"); } catch { discovered = []; }
     renderDiscover();
   }
+  // ---------- 🪙 토큰 사용 ----------
+  // 진한 막대 = 캐시 안 된 입력(한도·비용을 실제로 많이 먹음), 연한 막대 = 캐시된 입력. 숫자는 글자색, 직원 구분은 이름 옆 점.
+  const TOK_KIND = { work: "업무", plan: "분배(팀장)", meeting: "회의", consult: "동료 상담", paper: "논문" };
+  const kfmt = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
+  let tokDays = 7;
+  function tokRows(box, rows, label, dot) {
+    const max = Math.max(1, ...rows.map((r) => r.in));
+    if (!rows.length) return box.replaceChildren(el("p", "o-hint", "이 기간엔 기록이 없어요"));
+    box.replaceChildren(...rows.map((r) => {
+      const row = el("div", "tok-row"); row.setAttribute("role", "row");
+      const name = el("span", "tok-name"); if (dot) { const d = el("i", "o-dot"); d.style.background = agentColor(r.key); name.append(d); } name.append(label(r.key));
+      const bar = el("span", "tok-bar"), u = el("i", "u"), c = el("i", "c");
+      u.style.width = `${(r.uncached / max) * 100}%`; c.style.width = `${(r.cached / max) * 100}%`; bar.append(u, c);
+      row.title = `${label(r.key)} · ${r.runs}번 실행
+입력 ${kfmt(r.in)} (캐시 안 됨 ${kfmt(r.uncached)} · 캐시 ${kfmt(r.cached)})
+출력 ${kfmt(r.out)}
+1번당 캐시 안 된 입력 ${kfmt(r.uncached / r.runs)}`;
+      row.append(name, bar, el("span", "tok-num", `${kfmt(r.uncached)} / ${kfmt(r.in)}`));
+      return row;
+    }));
+  }
+  async function loadTokens() {
+    let t; try { t = await api(`/api/tokens?days=${tokDays}`); } catch { return; }
+    const T = t.total;
+    $("tok-sum").textContent = T ? `· ${T.runs}번 실행 · 입력 ${kfmt(T.in)} (캐시 ${Math.round((T.cached / T.in) * 100)}%) · 출력 ${kfmt(T.out)}` : "";
+    tokRows($("tok-kind"), t.byKind, (k) => TOK_KIND[k] || k, false);
+    tokRows($("tok-agent"), t.byAgent, (k) => agentName(k), true);
+  }
+  $("tok-days").querySelectorAll("button").forEach((b) => (b.onclick = () => { tokDays = Number(b.dataset.d); $("tok-days").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); loadTokens(); }));
+
   // ---------- 휴대폰 접속 · 알림 ----------
   async function loadRemote(payload) {
     let r; try { r = await api("/api/remote", payload); } catch (e) { return toast(e.message, true); }

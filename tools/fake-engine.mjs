@@ -46,6 +46,9 @@ const kind = /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
   : 'work';
 
 if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt,
+  // 도구 출력 상한을 받았는지 — Claude 환경 변수 · Codex -c tool_output_token_limit · Gemini 홈 settings.json
+  cap: engine === 'claude' ? process.env.BASH_MAX_OUTPUT_LENGTH || null : engine === 'codex' ? (args.find((x) => x.startsWith('tool_output_token_limit=')) || '').split('=')[1] || null
+    : engine === 'gemini' ? (() => { try { return JSON.parse(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')).tools?.truncateToolOutputThreshold ?? null; } catch { return null; } })() : null,
   // 공유 기억(MCP)을 받았는지 — Claude --mcp-config · Codex -c mcp_servers.memory.* · Gemini 직원 전용 홈(GEMINI_CLI_HOME)
   memory: engine === 'claude' ? !!val('--mcp-config') && (val('--allowedTools') || '').includes('mcp__office__team_inbox') && (val('--allowedTools') || '').includes('mcp__office__memory_search')
     && (val('--allowedTools') || '').includes('mcp__office__team_ask') === !/네 전문성이 필요해서 물었어/.test(prompt)
