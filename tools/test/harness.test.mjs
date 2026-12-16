@@ -840,3 +840,38 @@ test('코드 지도 — code_map 은 파일·함수@줄을, code_find 는 파일
     none.close();
   } finally { m.close(); await c.stop(); }
 });
+
+test('정찰 → 실행 — 정찰병(Haiku)이 작업 지도를 먼저 만들고, 실행 직원은 지도에서 시작한다 (압축·하위 정찰 에이전트 포함)', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '제목 바꾸기', to: 'usagi', project: 'proj' });
+    const { t: done } = await untilReport(c, t.id);
+    const calls = c.calls();
+    const sc = calls.find((x) => x.kind === 'scout'), wk = calls.find((x) => x.kind === 'work' && x.prompt.includes(`[${t.id}]`));
+    assert.ok(sc, '정찰이 먼저'); assert.ok(sc.at < wk.at);
+    assert.equal(sc.engine, 'claude'); assert.equal(sc.readOnly, true); assert.equal(sc.model, 'claude-haiku-5-5', '정찰병 = 콩이(Haiku)');
+    assert.match(sc.prompt, /코드 지도[\s\S]*README\.md/, '정찰병은 코드 지도를 받음');
+    assert.match(wk.prompt, /작업 지도[\s\S]*README\.md \(1-1줄\): 가짜 정찰[\s\S]*정찰병이 확인 못 한 것/);
+    assert.equal(done.scout.files[0].path, 'README.md');
+    assert.equal(wk.compact, '120000', '실행 세션은 일찍 압축'); assert.equal(wk.subagent, true, 'Claude 실행 세션은 하위 정찰 에이전트');
+    assert.equal(sc.compact, null); assert.equal(sc.subagent, false, '정찰 세션엔 둘 다 없음');
+    const kinds = (await c.api('/api/tokens?days=1')).byKind.map((k) => k.key);
+    assert.ok(kinds.includes('scout'), kinds.join());
+    // 콩이 자신의 업무 · 정찰 끔 → 정찰 없음
+    const k = await c.api('/api/request', { text: '작은 일', to: 'kongi', project: 'proj' });
+    await untilReport(c, k.id);
+    assert.ok(!c.calls().some((x) => x.kind === 'scout' && x.prompt.includes(`[${k.id}]`)), '정찰병 자기 업무는 정찰 안 함');
+  } finally { await c.stop(); }
+});
+
+test('정찰 끄기 — config.scout=false 면 바로 실행', async () => {
+  const c = await company({ config: { scout: false, compactAt: 0, subagent: false } });
+  try {
+    const t = await c.api('/api/request', { text: '일', to: 'usagi', project: 'proj' });
+    await untilReport(c, t.id);
+    const calls = c.calls();
+    assert.ok(!calls.some((x) => x.kind === 'scout'));
+    const wk = calls.find((x) => x.kind === 'work');
+    assert.equal(wk.compact, null); assert.equal(wk.subagent, false);
+  } finally { await c.stop(); }
+});

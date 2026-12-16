@@ -13,6 +13,7 @@ import { snapshot, changesSince, projectInfo } from './projects.mjs';
 import { ATTACH } from './files.mjs';
 import { parseQuery, arxivById, arxivSearch, doiMeta, downloadPdf, savePdf, extractText } from './papers.mjs';
 import { addMemory } from './memory.mjs';
+import { buildMap, mapText } from './codemap.mjs';
 import { inbox, fmtMessages, getMessage, sendMessage } from './team.mjs';
 import { addGeminiUsage, markGeminiExhausted, geminiExhausted, allLimits, engineKey, exhaustedEngines } from './limits.mjs';
 
@@ -275,7 +276,7 @@ ${context()}${briefText()}
 ${task.desc && task.desc !== task.title ? task.desc : ''}
 ${task.feedback ? `\n사장님/팀장의 수정 요청: ${task.feedback}\n` : ''}${criteriaText()}${task.from === 'boss' || task.followOf ? recentContext() : ''}${isReviewTask() ? reviewDiff() + REVIEW_RULES : ''}
 ${attachments()}
-${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${TOKEN_RULES}${RULES}
+${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${scoutText()}${getConfig().tokenRules === false ? "" : TOKEN_RULES}${engine === 'claude' && SUBAGENT_ON() ? CLAUDE_SUB_RULE : ''}${RULES}
 ${voiceRule(who)}`;
 }
 // 지난 세션에 이어 보낼 짧은 지시 — 프로젝트 설명·첨부는 세션에 이미 있다
@@ -424,10 +425,22 @@ const TOKEN_RULES = `
 `;
 // 도구 출력 상한 (글자 수, config.toolOutputLimit · 기본 12000 · 0 이면 끔) — 엔진마다 공식 설정으로 넘긴다
 const OUT_LIMIT = () => Math.max(0, Number(getConfig().toolOutputLimit ?? 12000));
+// 이른 압축 — 실행 세션 대화가 config.compactAt(기본 12만 토큰)을 넘으면 엔진이 앞부분을 요약해 오래된 도구 결과를 잘라 낸다
+const COMPACT_AT = () => { const n = Number(getConfig().compactAt ?? 120000); return n >= 100000 ? n : 0; };   // Claude 는 10만 이상만 받는다
+// Claude 하위 정찰 에이전트 — 실행 중 넓은 탐색은 하위 에이전트(Haiku)가 하고 요약만 돌려준다 (큰 읽기가 실행 세션에 안 쌓임)
+const SUBAGENT_ON = () => getConfig().subagent !== false;
+const CLAUDE_SUB_RULE = '- 지도 밖을 넓게 찾아야 하면 직접 여러 파일을 읽지 말고 scout 하위 에이전트(Agent 도구)에게 맡겨 위치·요약만 받아.\n';
+function claudeAgentsFile() {
+  const f = path.join(LOGS, `${task.id}.${who}.agents.json`);
+  fs.writeFileSync(f, JSON.stringify({ scout: { description: '코드 탐색 전담 (읽기 전용). 넓은 검색·큰 파일 확인이 필요할 때 맡기면 관련 위치(파일:줄 범위)와 짧은 요약만 돌려준다.',
+    prompt: '너는 코드 탐색 전담이야. 파일을 고치지 마. code_map·code_find·Grep 으로 위치를 찾고 필요한 줄 근처만 읽어. 결과는 "파일:줄범위 — 무엇" 목록과 3~6줄 요약으로만 돌려줘.',
+    tools: ['Read', 'Grep', 'Glob', 'mcp__office__code_map', 'mcp__office__code_find'], model: 'haiku' } }));
+  return f;
+}
 function outputCapArgs() {
   const n = OUT_LIMIT(); if (!n) return { args: [], env: {} };
   if (engine === 'claude') return { args: [], env: { BASH_MAX_OUTPUT_LENGTH: String(n), MAX_MCP_OUTPUT_TOKENS: String(Math.ceil(n / 3)) } };
-  if (engine === 'codex') return { args: ['-c', `tool_output_token_limit=${Math.ceil(n / 3)}`], env: {} };   // 토큰 ≈ 글자/3 (한글 섞임)
+  if (engine === 'codex') return { args: ['-c', `tool_output_token_limit=${Math.ceil(n / 3)}`, ...(COMPACT_AT() ? ['-c', `model_auto_compact_token_limit=${COMPACT_AT()}`] : [])], env: {} };   // 토큰 ≈ 글자/3 (한글 섞임)
   return { args: [], env: {} };   // Gemini 는 직원 전용 홈 settings.json 의 tools.truncateToolOutputThreshold
 }
 
@@ -636,11 +649,12 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
       child = launch(process.platform === 'win32' ? 'gemini.cmd' : 'gemini', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32', env });
     } else {
       const q = (x) => (direct ? x : `"${x}"`);                         // 셸을 거칠 때만 따옴표로 감싼다
+      const sub = !readOnly && SUBAGENT_ON() && !CONSULT_MODE && !flag('--scout') && !asAgent;   // 실행 세션에만 하위 정찰 에이전트
       const tools = [...(readOnly ? ['Read', 'Glob', 'Grep'] : ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch']),
         ...['Bash(git status:*)', 'Bash(git log:*)', 'Bash(git diff:*)', ...(readOnly ? [] : ['Bash(npm test:*)', 'Bash(npm run:*)'])].map(q),
-        ...(readOnly && R.web ? ['WebSearch', 'WebFetch'] : []), ...mem.tools].join(',');   // 연구팀(모몽가·쿠리만쥬)은 읽기 전용이어도 웹 검색 가능
+        ...(readOnly && R.web ? ['WebSearch', 'WebFetch'] : []), ...mem.tools, ...(sub ? ['Agent'] : [])].join(',');   // 연구팀(모몽가·쿠리만쥬)은 읽기 전용이어도 웹 검색 가능
       const dirs = [...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])];
-      const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
+      const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), ...(sub ? ['--agents', q(claudeAgentsFile())] : []), ...(COMPACT_AT() && !readOnly ? ['--autocompact', String(COMPACT_AT())] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
         ...(resume ? ['--resume', resume] : ['--session-id', (sessionId = randomUUID())])];   // 세션 ID 를 미리 정해 두고, 이어갈 땐 --resume
       child = cbin && !FAKE ? launch(cbin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env })
         : launch(process.platform === 'win32' ? 'claude.cmd' : 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !FAKE, env });
@@ -1159,6 +1173,74 @@ function reviewLoop(sr) {
   for (const id of fixes) launchWorker([id]);
 }
 
+// ---------- 🗺️ 정찰 → 실행 (컨텍스트 가지치기) ----------
+// 에이전트는 매 단계 그때까지 읽은 것 전부를 다시 읽는다. 그래서 탐색(큰 읽기)과 실행(수정)을 다른 세션으로 나눈다:
+//   ① 정찰병(config.scoutAgent, 기본 콩이 = Haiku · 추론 낮음)이 코드 지도·검색으로 관련 파일·줄 범위만 추려 '작업 지도'(짧은 JSON)를 만든다
+//   ② 정찰 세션은 버린다 → 큰 읽기가 실행 세션으로 넘어가지 않는다
+//   ③ 실행 직원은 작업 지도에서 시작해 필요한 줄만 열어 고친다
+// 지난 세션을 이어갈 때(이미 맥락이 있음)·리뷰·읽기 전용·정찰병 자신의 업무에는 하지 않는다. config.scout=false 면 끈다.
+const SCOUT = () => getConfig().scoutAgent || 'kongi';
+function wantScout() {
+  const cfg = getConfig(), sa = SCOUT();
+  if (cfg.scout === false || !project || RO || task.scout || task.reviewFix || who === sa || !ROSTER[sa]) return false;
+  if (reusableSession()) return false;
+  try { if (exhaustedEngines(0)[engineKey(ROSTER[sa].engine)]) return false; } catch {}
+  return true;
+}
+async function scout() {
+  const sa = SCOUT(), out = path.join(LOGS, `${task.id}.scout.json`);
+  setMe({ status: 'thinking', message: `🗺️ ${nameOf(sa)}가 관련 코드 찾는 중…` });
+  logEvent(who, 'say', `🗺️ ${nameOf(sa)}에게 관련 코드 위치를 먼저 찾아 달라고 했어요`, { task: task.id, to: sa });
+  try { fs.rmSync(out, { force: true }); } catch {}
+  const log = fs.openSync(path.join(LOGS, `${task.id}.scout.log`), 'a');
+  const text = await new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'worker.mjs'), task.id, '--as', sa, '--scout', '1', '--out', out],
+      { cwd: ROOT, stdio: ['ignore', log, log], windowsHide: true, env: process.env });
+    const timer = setTimeout(() => { try { child.kill(); } catch {} }, Number(getConfig().scoutTimeoutMin || 6) * 60000);
+    child.on('close', () => { clearTimeout(timer); let t = ''; try { t = fs.readFileSync(out, 'utf8'); } catch {} resolve(t); });
+  });
+  const j = asJson(text);
+  if (!j || !Array.isArray(j.files)) { logEvent(who, 'say', '정찰 결과가 없어서 직접 찾아볼게요', { task: task.id }); return null; }
+  const map = { by: sa, at: new Date().toISOString(),
+    files: j.files.filter((f) => f?.path).slice(0, 12).map((f) => ({ path: String(f.path), lines: String(f.lines || ''), why: String(f.why || '').slice(0, 200) })),
+    facts: (j.facts || []).map(String).slice(0, 6), plan: (j.plan || []).map(String).slice(0, 6), unsure: (j.unsure || []).map(String).slice(0, 4) };
+  updateTask(task.id, { scout: map });
+  task.scout = map;
+  logEvent(who, 'say', `🗺️ 작업 지도 받았어요 — 파일 ${map.files.length}개: ${map.files.slice(0, 4).map((f) => path.basename(f.path)).join(', ')}`, { task: task.id });
+  return map;
+}
+function scoutText() {
+  const m = task.scout; if (!m?.files?.length) return '';
+  return `
+🗺️ 작업 지도 — 정찰병(${nameOf(m.by)})이 미리 찾아 둔 관련 위치야. 여기서 시작하고, 지도 밖은 꼭 필요할 때만 code_find·code_map 으로 찾아 (통째로 읽지 마):
+${m.files.map((f) => `- ${f.path}${f.lines ? ` (${f.lines}줄)` : ''}: ${f.why}`).join('\n')}${m.facts.length ? `\n알아 둘 것:\n${m.facts.map((x) => `- ${x}`).join('\n')}` : ''}${m.plan.length ? `\n제안 순서:\n${m.plan.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}${m.unsure.length ? `\n정찰병이 확인 못 한 것 (직접 확인해):\n${m.unsure.map((x) => `- ${x}`).join('\n')}` : ''}
+`;
+}
+// 정찰병 쪽 (worker.mjs <업무> --as <정찰병> --scout 1 --out <파일>) — 읽기 전용, 짧게
+async function scoutJob() {
+  const owner = task.assignee;
+  let mapTxt = ''; try { mapTxt = mapText(buildMap(cwd, project?.id), { query: `${task.title} ${task.desc || ''}`, max: 6000 }); } catch {}
+  const prompt = `너는 회사 "Good Boy"의 정찰병이야. 동료 ${nameOf(owner)}(${ROSTER[owner]?.role || ''})가 아래 업무를 바로 고칠 수 있게, 관련 코드의 위치만 찾아 '작업 지도'를 만들어. 파일은 절대 고치지 마.
+${context()}
+
+[${task.id}] ${task.title}
+${task.desc && task.desc !== task.title ? short(task.desc, 2000) : ''}
+${criteriaText()}
+코드 지도 (경로 [줄 수] 이름@줄 — 업무와 관련된 파일이 위에):
+${mapTxt}
+
+규칙:
+- 코드 지도와 code_find(정규식 검색)로 위치를 찾고, 꼭 필요한 곳만 그 줄 근처를 읽어 (통째로 읽지 마). 도구는 10번 이내로.
+- 고칠 곳과, 고칠 때 같이 봐야 하는 곳(호출하는 쪽·테스트·설정)을 줄 범위로. 관련 없는 파일은 넣지 마.
+- 동료가 헤매지 않게 사실만: 빌드·테스트 명령, 지켜야 할 규칙, 함정. 추측은 unsure 에.
+반드시 JSON 하나만 출력 (앞뒤 글 없이):
+{"files":[{"path":"프로젝트 기준 경로","lines":"120-180","why":"여기에 무엇이 있고 왜 관련 있는지 한 줄"}],"facts":["동료가 알아야 할 사실"],"plan":["고칠 순서 1~5개"],"unsure":["확인 못 한 것"]}`;
+  const r = await runAny(prompt, { readOnly: true });
+  logUsage(r, 'scout');
+  fs.writeFileSync(flag('--out'), r.summary || '');
+  process.exit(0);
+}
+
 async function work() {
   const pre = preflightLimit() || await preflightLocal();
   if (pre) { blockedReport({ summary: '', stderr: '' }, { failure: pre }); process.exit(0); }
@@ -1166,6 +1248,8 @@ async function work() {
   updateTask(task.id, { status: 'doing', startedAt: new Date().toISOString(), feedback: task.feedback, workerPid: process.pid, worktree: WT ? WT.branch : undefined });
   setAgent(who, { status: 'working', task: task.id, message: voiceMsg(who, 'start', { title: short(task.title, 30) }) });
   logEvent(who, 'start', `${task.id} 착수${project ? ` [${project.name}]` : ''}: ${task.title}`, { task: task.id });
+  if (wantScout()) { try { await scout(); } catch (e) { logEvent(who, 'say', `정찰을 못 해서 직접 찾을게요 (${short(e.message, 60)})`, { task: task.id }); } }
+  setMe({ status: 'working', message: voiceMsg(who, 'start', { title: short(task.title, 30) }) });
   const before = snapshot(cwd);
   let r = await ensureReport(await runSession(workPrompt(), followPrompt(), { readOnly: RO, report: true }));
   let check = null;
@@ -1498,7 +1582,7 @@ async function opinion() {
   process.exit(0);
 }
 
-(flag('--consult') ? consult() : flag('--paper-ask') ? paperAsk() : flag('--job') ? job() : flag('--answer') ? answer() : flag('--rewrite') ? rewrite() : asAgent ? opinion() : paperMode ? paperFlow() : planMode ? plan() : work()).catch((e) => {
+(flag('--scout') ? scoutJob() : flag('--consult') ? consult() : flag('--paper-ask') ? paperAsk() : flag('--job') ? job() : flag('--answer') ? answer() : flag('--rewrite') ? rewrite() : asAgent ? opinion() : paperMode ? paperFlow() : planMode ? plan() : work()).catch((e) => {
   if (asAgent) { logEvent(who, 'error', `회의 발언 실패: ${e.message}`, { task: task.id }); process.exit(1); }
   updateTask(task.id, { status: 'blocked', note: e.message, pid: null });
   setAgent(who, { status: 'idle', task: null, message: '오류가 났어요…' });

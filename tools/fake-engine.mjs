@@ -38,7 +38,8 @@ const model = val('--model') || val('-m');
 const schema = !!(val('--json-schema') || val('--output-schema'));
 const effort = val('--effort') || (args.find((a) => /^model_reasoning_effort=/.test(a)) || '').split('=')[1] || null;
 
-const kind = /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
+const kind = /회사 "Good Boy"의 정찰병이야/.test(prompt) ? 'scout'
+  : /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
   : /'회의 평상'에서 팀 회의 중/.test(prompt) ? 'meeting'
   : /보고서만 피드백대로 다시 써/.test(prompt) ? 'rewrite'
   : /네 전문성이 필요해서 물었어/.test(prompt) ? 'consult'
@@ -47,6 +48,9 @@ const kind = /팀원에게 나눠 맡겨야/.test(prompt) ? 'plan'
 
 if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt,
   // 도구 출력 상한을 받았는지 — Claude 환경 변수 · Codex -c tool_output_token_limit · Gemini 홈 settings.json
+  // 이른 압축 · Claude 하위 정찰 에이전트
+  compact: engine === 'claude' ? val('--autocompact') : engine === 'codex' ? (args.find((x) => x.startsWith('model_auto_compact_token_limit=')) || '').split('=')[1] || null : null,
+  subagent: engine === 'claude' ? !!val('--agents') && (val('--allowedTools') || '').split(',').includes('Agent') : false,
   cap: engine === 'claude' ? process.env.BASH_MAX_OUTPUT_LENGTH || null : engine === 'codex' ? (args.find((x) => x.startsWith('tool_output_token_limit=')) || '').split('=')[1] || null
     : engine === 'gemini' ? (() => { try { return JSON.parse(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')).tools?.truncateToolOutputThreshold ?? null; } catch { return null; } })() : null,
   // 공유 기억(MCP)을 받았는지 — Claude --mcp-config · Codex -c mcp_servers.memory.* · Gemini 직원 전용 홈(GEMINI_CLI_HOME)
@@ -70,6 +74,8 @@ if (kind === 'plan' && marks.ask && !/사장님이 질문에 답한 내용/.test
     desc: `${to} 할 일 [[write:${to}.txt]]${marks.subslow ? ` [[slow:${marks.subslow[0]}]]` : ''}`, done_when: [`${to}.txt 가 있다`], after: after[i] || [] })) });
 } else if (kind === 'meeting') {
   text = '가짜 의견: 이렇게 하면 될 것 같아요.';
+} else if (kind === 'scout') {
+  text = JSON.stringify({ files: [{ path: 'README.md', lines: '1-1', why: '가짜 정찰: 제목이 여기 있음' }], facts: ['가짜 사실: 테스트는 없음'], plan: ['README 고치기'], unsure: ['가짜 미확인'] });
 } else if (kind === 'consult') {
   text = `가짜 상담 답: 결론은 A 로 하세요. (${engine})`;
 } else if (kind === 'answer') {
