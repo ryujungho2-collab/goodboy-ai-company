@@ -105,6 +105,9 @@ node --test tools/test/harness.test.mjs
 | `teamAskMax` | `3` | 업무 하나에서 동료에게 물을 수 있는 횟수 |
 | `teamAskTimeoutMin` | `6` | 동료 답을 기다리는 시간 |
 | `reviewRounds` | `2` | 자동 리뷰 → 수정을 몇 번까지 돌릴지 (`0` 이면 끔) |
+| `lean` | `true` | 가벼운 세션 (위 표) |
+| `scout` · `scoutMinFiles` | `'auto'` · `300` | 정찰 → 실행 (큰 프로젝트만) |
+| `compactAt` | `120000` | 이른 압축 기준 (Claude 는 10만 이상) |
 | `toolOutputLimit` | `12000` | 도구 출력(명령 결과 등) 상한 글자 수 — 엔진마다 공식 설정으로 넘김 (`0` 이면 끔) |
 
 ## 공유 기억 (모든 AI 직원이 함께 쓰는 기억)
@@ -136,6 +139,25 @@ Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁
 - 도구 출력 상한: Claude `BASH_MAX_OUTPUT_LENGTH`·`MAX_MCP_OUTPUT_TOKENS`, Codex `tool_output_token_limit`, Gemini `tools.truncateToolOutputThreshold` (기본 1만2천 자)
 - 회의 2라운드는 파일을 열지 않고, 팀장 분배는 브리핑·README 위주로 짧게
 - 이미 있던 장치: 반려·이어서 시키기·리뷰 반영은 지난 세션 이어가기, 프로젝트 브리핑·공유 기억, 회의는 큰 지시만, 회의 발언은 추론 낮게
+- **가벼운 세션** (`lean`, 기본 켬) — 가장 큰 효과. Claude 세션은 시작부터 약 4.5만 토큰(시스템 프롬프트·내장 도구 정의·사용자 플러그인·스킬·
+  claude.ai 커넥터)을 깔고 그걸 **왕복마다 다시 읽습니다**. 직원 세션엔 회사 MCP·실제로 쓰는 내장 도구만 싣고 사용자 전역 설정·스킬 목록을 빼서
+  약 0.9만으로 줄였습니다(`--strict-mcp-config --setting-sources project,local --disable-slash-commands --tools … --exclude-dynamic-system-prompt-sections`).
+  Codex 는 원래 가벼워서(약 1.5만) 사용자 config·규칙 파일만 뺍니다(약 12%↓). Gemini 는 뺄 것이 없었습니다.
+- **정찰 → 실행** (`scout`): 큰 프로젝트(파일 `scoutMinFiles`=300개 이상)에서만, Haiku 정찰병이 코드 지도로 관련 파일·줄 범위·사실을 '작업 지도'로 넘기고
+  세션은 버립니다. 작은 프로젝트에서는 세션 하나 더 띄우는 고정비가 더 커서 건너뜁니다 (`true`=항상, `false`=끔).
+- **이른 압축** (`compactAt`=12만): Claude `--autocompact`, Codex `model_auto_compact_token_limit`. **Claude 하위 정찰 에이전트**(`subagent`): 넓은 탐색은 요약만 받음.
+
+**실측 A/B** (이 저장소 사본, 같은 업무 "team 메시지 종류 필터 추가", Claude Sonnet 5.5 · 추론 보통, 셋 다 정답):
+
+| | 예전 구조 | 가벼운 세션 | 가벼운 세션 + 정찰 |
+|---|---|---|---|
+| 전체 입력 토큰 | 45.6만 | **12.3만 (3.7배↓)** | 15.6만 |
+| 왕복 | 13 | **10** | 16 |
+| 걸린 시간 | 28초 | **16초** | 34초 |
+
+로컬 직원(파고·Ollama)은 KV 캐시를 직접 줄일 수 있습니다(선택): Ollama 를 `OLLAMA_FLASH_ATTENTION=1` · `OLLAMA_KV_CACHE_TYPE=q8_0` 로 켜면
+KV 캐시 메모리가 약 절반이 되어 같은 VRAM 에 더 긴 맥락이 들어갑니다. Claude·Codex·Gemini 는 각 회사 서버에서 돌아 KV 캐시를 우리가 건드릴 수 없습니다.
+
 - **🗺️ 코드 지도** (`tools/codemap.mjs`): 프로젝트 파일마다 줄 수와 함수·클래스 이름@줄을 미리 뽑아 둡니다 (git 상태가 바뀔 때만 다시, 3천 개 파일 1초).
   모든 엔진이 회사 도구 `code_map`(관련 파일 위로) · `code_find`(파일:줄만 짧게)로 써서, 파일을 통째로 열지 않고 위치를 찾습니다.
 - **직원 탭 → 🪙 토큰 사용**: 업무·분배·회의·동료 상담·논문별, 직원별로 캐시 안 된 입력(진한 막대)과 캐시된 입력(연한 막대)

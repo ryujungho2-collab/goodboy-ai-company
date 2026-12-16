@@ -437,6 +437,17 @@ function claudeAgentsFile() {
     tools: ['Read', 'Grep', 'Glob', 'mcp__office__code_map', 'mcp__office__code_find'], model: 'haiku' } }));
   return f;
 }
+// 가벼운 세션 (config.lean, 기본 켬) — 실측: Claude 세션은 시작부터 약 4.5만 토큰(시스템 프롬프트·내장 도구 정의·사용자 플러그인·스킬·
+// claude.ai 커넥터)을 깔고, 그걸 왕복마다 다시 읽는다. 직원 세션엔 필요 없는 것을 빼면 약 0.9만 (5배↓):
+//   --strict-mcp-config(회사 MCP만) · --setting-sources project,local(사용자 전역 플러그인·훅 제외) · --disable-slash-commands(스킬 목록 제외)
+//   · --tools(실제로 쓰는 내장 도구만) · --exclude-dynamic-system-prompt-sections(세션마다 바뀌는 부분을 뒤로 → 세션끼리 캐시 공유)
+// Codex 는 원래 가벼워서(약 1.5만) 사용자 config·규칙 파일만 뺀다 (약 12%↓). 모델·강도·샌드박스는 워커가 직접 넘긴다.
+const LEAN = () => getConfig().lean !== false;
+function leanClaudeArgs(builtins) {
+  if (!LEAN()) return [];
+  return ['--strict-mcp-config', '--setting-sources', 'project,local', '--disable-slash-commands', '--exclude-dynamic-system-prompt-sections', '--tools', builtins.join(',')];
+}
+const leanCodexArgs = () => (LEAN() ? ['--ignore-user-config', '--ignore-rules'] : []);
 function outputCapArgs() {
   const n = OUT_LIMIT(); if (!n) return { args: [], env: {} };
   if (engine === 'claude') return { args: [], env: { BASH_MAX_OUTPUT_LENGTH: String(n), MAX_MCP_OUTPUT_TOKENS: String(Math.ceil(n / 3)) } };
@@ -635,11 +646,11 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
       child = launch(FAKE ? 'prospero' : prosperoBin(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } else if (engine === 'codex' && resume) {
       // 지난 세션 이어가기 — exec resume 에는 -s/-C 가 없어서 샌드박스는 설정값으로, 폴더는 cwd 로 준다
-      const args = ['exec', 'resume', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${readOnly ? 'read-only' : 'workspace-write'}`, ...(schema ? ['--output-schema', schemaFile()] : []),
+      const args = ['exec', 'resume', ...leanCodexArgs(), ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode=${readOnly ? 'read-only' : 'workspace-write'}`, ...(schema ? ['--output-schema', schemaFile()] : []),
         '-o', outFile, ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, ...cap.args, resume, '-'];
       child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     } else if (engine === 'codex') {
-      const args = ['exec', ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, ...cap.args, '-'];
+      const args = ['exec', ...leanCodexArgs(), ...images.flatMap((p) => ['-i', p]), '--json', '--skip-git-repo-check', '-s', readOnly ? 'read-only' : 'workspace-write', '-C', cwd, '-o', outFile, ...(schema ? ['--output-schema', schemaFile()] : []), ...(myModel ? ['-m', myModel] : []), ...(myEffort ? ['-c', `model_reasoning_effort=${myEffort}`] : []), ...mem.args, ...cap.args, '-'];
       child = launch(FAKE ? 'codex' : findCodex(), args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     } else if (engine === 'gemini') {
       // 지시는 stdin 으로, -p 는 짧은 안내만 (Gemini CLI 는 -p 내용을 stdin 뒤에 붙인다)
@@ -654,7 +665,8 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
         ...['Bash(git status:*)', 'Bash(git log:*)', 'Bash(git diff:*)', ...(readOnly ? [] : ['Bash(npm test:*)', 'Bash(npm run:*)'])].map(q),
         ...(readOnly && R.web ? ['WebSearch', 'WebFetch'] : []), ...mem.tools, ...(sub ? ['Agent'] : [])].join(',');   // 연구팀(모몽가·쿠리만쥬)은 읽기 전용이어도 웹 검색 가능
       const dirs = [...(images.length ? [ATTACH] : []), ...(paperDir ? [paperDir] : [])];
-      const args = ['-p', ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), ...(sub ? ['--agents', q(claudeAgentsFile())] : []), ...(COMPACT_AT() && !readOnly ? ['--autocompact', String(COMPACT_AT())] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
+      const builtins = [...new Set(tools.split(',').map((x) => x.replace(/^"|"$/g, '').replace(/\(.*$/, '')).filter((x) => /^[A-Z]\w+$/.test(x)))];   // Bash(git …) → Bash, mcp__… 는 빼고
+      const args = ['-p', ...leanClaudeArgs(builtins), ...dirs.flatMap((d) => ['--add-dir', q(d)]), ...(schema ? ['--json-schema', JSON.stringify(REPORT_SCHEMA)] : []), ...mem.args.map((a, i) => (i % 2 ? q(a) : a)), ...(sub ? ['--agents', q(claudeAgentsFile())] : []), ...(COMPACT_AT() && !readOnly ? ['--autocompact', String(COMPACT_AT())] : []), '--output-format', 'stream-json', '--verbose', '--permission-mode', readOnly ? 'default' : 'acceptEdits', '--allowedTools', tools, ...(myModel ? ['--model', myModel] : []), ...(myEffort ? ['--effort', myEffort] : []),
         ...(resume ? ['--resume', resume] : ['--session-id', (sessionId = randomUUID())])];   // 세션 ID 를 미리 정해 두고, 이어갈 땐 --resume
       child = cbin && !FAKE ? launch(cbin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env })
         : launch(process.platform === 'win32' ? 'claude.cmd' : 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: process.platform === 'win32' && !FAKE, env });
@@ -1178,14 +1190,17 @@ function reviewLoop(sr) {
 //   ① 정찰병(config.scoutAgent, 기본 콩이 = Haiku · 추론 낮음)이 코드 지도·검색으로 관련 파일·줄 범위만 추려 '작업 지도'(짧은 JSON)를 만든다
 //   ② 정찰 세션은 버린다 → 큰 읽기가 실행 세션으로 넘어가지 않는다
 //   ③ 실행 직원은 작업 지도에서 시작해 필요한 줄만 열어 고친다
-// 지난 세션을 이어갈 때(이미 맥락이 있음)·리뷰·읽기 전용·정찰병 자신의 업무에는 하지 않는다. config.scout=false 면 끈다.
+// 지난 세션을 이어갈 때(이미 맥락이 있음)·리뷰·읽기 전용·정찰병 자신의 업무에는 하지 않는다.
+// config.scout: 'auto'(기본 — 파일이 config.scoutMinFiles(300)개 이상인 큰 프로젝트만) · true(항상) · false(끔)
 const SCOUT = () => getConfig().scoutAgent || 'kongi';
 function wantScout() {
   const cfg = getConfig(), sa = SCOUT();
   if (cfg.scout === false || !project || RO || task.scout || task.reviewFix || who === sa || !ROSTER[sa]) return false;
   if (reusableSession()) return false;
   try { if (exhaustedEngines(0)[engineKey(ROSTER[sa].engine)]) return false; } catch {}
-  return true;
+  // 기본 'auto': 큰 프로젝트에서만. 실측(파일 50개 저장소): 정찰 세션 하나를 더 띄우는 고정비가 아끼는 양보다 커서 손해였다
+  if (cfg.scout === true) return true;
+  try { return buildMap(cwd, project.id).files.length >= Number(cfg.scoutMinFiles || 300); } catch { return false; }
 }
 async function scout() {
   const sa = SCOUT(), out = path.join(LOGS, `${task.id}.scout.json`);

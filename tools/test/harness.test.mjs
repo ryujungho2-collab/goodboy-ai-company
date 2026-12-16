@@ -842,7 +842,7 @@ test('코드 지도 — code_map 은 파일·함수@줄을, code_find 는 파일
 });
 
 test('정찰 → 실행 — 정찰병(Haiku)이 작업 지도를 먼저 만들고, 실행 직원은 지도에서 시작한다 (압축·하위 정찰 에이전트 포함)', async () => {
-  const c = await company();
+  const c = await company({ config: { scout: true } });
   try {
     const t = await c.api('/api/request', { text: '제목 바꾸기', to: 'usagi', project: 'proj' });
     const { t: done } = await untilReport(c, t.id);
@@ -873,5 +873,14 @@ test('정찰 끄기 — config.scout=false 면 바로 실행', async () => {
     assert.ok(!calls.some((x) => x.kind === 'scout'));
     const wk = calls.find((x) => x.kind === 'work');
     assert.equal(wk.compact, null); assert.equal(wk.subagent, false);
+  } finally { await c.stop(); }
+});
+
+test('정찰 자동 — 작은 프로젝트(파일 300개 미만)에서는 정찰을 건너뛴다', async () => {
+  const c = await company();
+  try {
+    const t = await c.api('/api/request', { text: '일', to: 'usagi', project: 'proj' });
+    await untilReport(c, t.id);
+    assert.ok(!c.calls().some((x) => x.kind === 'scout'), '작은 프로젝트는 바로 실행');
   } finally { await c.stop(); }
 });
