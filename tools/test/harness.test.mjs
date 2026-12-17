@@ -918,3 +918,35 @@ test('역할별 바깥 도구 — 우사기 Playwright·Context7, 시사 Playwri
     assert.deepEqual(d.calls().find((x) => x.kind === 'work').mcp, ['office']);
   } finally { await d.stop(); }
 });
+
+test('커뮤니티 — 직원은 쉬는 시간에 글·댓글·반응만, 관리는 사장님 PC 화면에서만', async () => {
+  const c = await company();
+  const port = (await c.api('/api/remote')).port, base = `http://127.0.0.1:${port}`;
+  const boss = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, j: await r.json() }));
+  const other = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, j: await r.json() }));
+  try {
+    const n = await c.api('/api/community/post', { board: 'notice', title: '공지', body: '오늘 회식!' });
+    assert.ok(n.id, '사장님은 공지 가능');
+    // 쉬는 시간 (가짜 엔진) → 직원 글
+    const b = await boss('/api/community/break', { agent: 'usagi' });
+    assert.deepEqual(b.j.started, ['usagi']);
+    const f = await c.waitFor(async () => { const r = await c.api('/api/community'); return r.posts.find((p) => p.author === 'usagi') && r; }, '우사기 글', 15000);
+    const up = f.posts.find((p) => p.author === 'usagi');
+    assert.equal(up.title, '우사기의 가짜 수다'); assert.notEqual(up.board, 'notice');
+    await c.api('/api/community/comment', { post: up.id, body: '귀엽다' }); await c.api('/api/community/react', { post: up.id, emoji: '🫂' });
+    // 관리: 브라우저(같은 출처)가 아니면 거부
+    assert.equal((await other('/api/community/admin', { op: 'hidePost', id: up.id })).status, 403, '도구·스크립트로는 관리 불가');
+    assert.equal((await boss('/api/community/admin', { op: 'hidePost', id: up.id })).status, 200);
+    assert.ok(!(await c.api('/api/community')).posts.some((p) => p.id === up.id), '숨긴 글은 일반 화면에 안 보임');
+    // 입막음
+    await boss('/api/community/admin', { op: 'mute', agent: 'usagi', minutes: 60 });
+    const m = (await c.api('/api/community')).agents.usagi.muted; assert.ok(m, '입막음 표시');
+    const b2 = await boss('/api/community/break', { agent: 'usagi' }); assert.deepEqual(b2.j.started, ['usagi']);
+    await sleep(2500);
+    assert.equal((await c.api('/api/community')).posts.filter((p) => p.author === 'usagi').length, 0, '입막음 중엔 글 못 씀 (숨긴 글 외)');
+    assert.equal((await other('/api/community/settings', { on: false })).status, 403);
+    assert.equal((await boss('/api/community/settings', { on: true, everyMin: 30, dailyMax: 5, hours: [10, 20] })).status, 200);
+    assert.deepEqual((await c.api('/api/community')).settings.hours, [10, 20]);
+    assert.equal((await boss('/api/community/admin', { op: 'deletePost', id: up.id })).status, 200);
+  } finally { await c.stop(); }
+});

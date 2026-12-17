@@ -17,6 +17,7 @@ import { sendMessage, recentMessages } from './team.mjs';
 import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
 import { sendNotify, startNotifier } from './notify.mjs';
 import { handleStream } from './stream.mjs';
+import { BOARDS, EMOJIS, addPost, addComment, react, feed as communityFeed, admin as communityAdmin, mutedUntil } from './community.mjs';
 import { getSchedules, saveSchedule, removeSchedule, dueSchedules, nextRun } from './schedule.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
@@ -89,6 +90,41 @@ function officeSnapshot() {
 const gitA = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 30000, windowsHide: true, maxBuffer: 50e6 }, (e, o) => ok(e ? null : o.toString('utf8'))));
 const gitRun = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 60000, windowsHide: true, maxBuffer: 50e6 },
   (e, o, er) => ok({ ok: !e, out: String(o || ''), err: String(er || e?.message || '').trim().slice(0, 300) })));
+// ---------- 🍜 커뮤니티 쉬는 시간 ----------
+// 사장님 브라우저 = 이 PC 에서 온 요청 + 브라우저가 붙이는 같은 출처 표시 (직원 세션은 이 API 를 쓰는 도구가 없고 네트워크·셸도 막혀 있다)
+const isBossBrowser = (req) => isLocalReq(req) && req.headers['sec-fetch-site'] === 'same-origin';
+const COMM_STATE = path.join(DATA, 'community-state.json');
+function commState() {
+  const today = new Date().toISOString().slice(0, 10);
+  try { const s = JSON.parse(fs.readFileSync(COMM_STATE, 'utf8')); return s.day === today ? s : { day: today, count: 0, last: s.last || 0 }; } catch { return { day: today, count: 0, last: 0 }; }
+}
+const saveCommState = (s) => { try { fs.writeFileSync(COMM_STATE, JSON.stringify(s)); } catch {} };
+// 쉬는 직원 중에서 — 최근에 반려·막힘이 있었던 직원이 더 자주 (하소연하고 싶을 테니)
+function pickBreakers(n = 1) {
+  const agents = getAgents(), tasks = getTasks();
+  const idle = Object.keys(ROSTER).filter((a) => (agents[a]?.status || 'idle') === 'idle' && !mutedUntil(a));
+  const w = idle.map((a) => [a, 1 + tasks.filter((t) => t.assignee === a).slice(-5).filter((t) => ['blocked', 'todo'].includes(t.status) && t.feedback).length * 2]);
+  const out = [];
+  while (out.length < n && w.length) { const tot = w.reduce((s, x) => s + x[1], 0); let r = Math.random() * tot, i = 0; while ((r -= w[i][1]) > 0) i++; out.push(w[i][0]); w.splice(i, 1); }
+  return out;
+}
+function startBreak(agent, why = '') {
+  const s = commState(), max = Number(getConfig().communityDailyMax ?? 24);
+  if (s.count >= max) return false;
+  saveCommState({ ...s, count: s.count + 1, last: Date.now() });
+  spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'breaktime.mjs'), agent, why], { cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true, env: process.env }).unref();
+  return true;
+}
+function communityTick() {
+  const c = getConfig(); if (c.community === false) return;
+  const [h0, h1] = c.communityHours || [9, 23], h = new Date().getHours();
+  if (h < h0 || h >= h1) return;
+  const s = commState();
+  if (Date.now() - (s.last || 0) < Math.max(10, Number(c.communityEveryMin || 60)) * 60000) return;
+  const who = pickBreakers(Math.random() < 0.5 ? 1 : 2);
+  if (!who.length) return;
+  who.forEach((a) => startBreak(a));
+}
 function startWorker(taskId) { launchWorker([taskId]); }   // 서버를 꺼도 일은 계속된다 (launch.mjs)
 // 예약된 반복 지시를 한 번 넣는다 (사장님 지시와 똑같이, 업무에 schedule 표시)
 function runSchedule(sc) {
@@ -179,6 +215,40 @@ const app = async (req, res) => {
         events: n.events || ['report', 'blocked', 'clarify'], url: n.url || '' });
     }
     if (req.method === 'GET' && url.pathname === '/api/tokens') return send(res, 200, tokenUsage(Math.min(3650, Number(url.searchParams.get("days")) || 7)));
+    // ---------- 🍜 회사 커뮤니티 ----------
+    // 보기·글·댓글·반응: 사무실을 볼 수 있는 사람이면 누구나(사장님 이름으로). 관리(숨기기·지우기·고정·입막음·설정·지금 수다 시간): 이 PC 의 브라우저 화면에서만.
+    // AI 직원은 이 API 를 쓰지 않는다 — 쉬는 시간 스크립트(tools/breaktime.mjs)가 글·댓글·반응만 넣는다.
+    if (url.pathname === '/api/community' && req.method === 'GET') {
+      const adm = isBossBrowser(req), c = getConfig();
+      return send(res, 200, { posts: communityFeed({ board: url.searchParams.get('board') || null, limit: Number(url.searchParams.get('limit')) || 40, admin: adm }),
+        boards: BOARDS, emojis: EMOJIS, admin: adm, agents: Object.fromEntries(Object.entries(ROSTER).map(([k, r]) => [k, { name: r.name, color: r.color, muted: mutedUntil(k) }])),
+        settings: { on: c.community !== false, everyMin: Number(c.communityEveryMin || 60), dailyMax: Number(c.communityDailyMax || 24), hours: c.communityHours || [9, 23], today: commState().count } });
+    }
+    const comm = url.pathname.match(/^\/api\/community\/(post|comment|react|admin|settings|break)$/);
+    if (comm && req.method === 'POST') {
+      const p = await body(req);
+      try {
+        if (comm[1] === 'post') return send(res, 200, { id: addPost({ author: 'boss', board: p.board, title: p.title, body: p.body }) });
+        if (comm[1] === 'comment') return send(res, 200, { id: addComment({ author: 'boss', post: p.post, body: p.body }) });
+        if (comm[1] === 'react') return send(res, 200, { ok: react({ author: 'boss', post: p.post, emoji: p.emoji }) });
+        if (!isBossBrowser(req)) return send(res, 403, { error: '관리는 사장님이 사무실 PC 화면에서만 할 수 있어요' });
+        if (comm[1] === 'admin') {
+          const ops = { hidePost: () => communityAdmin.hidePost(p.id, p.v !== false), pinPost: () => communityAdmin.pinPost(p.id, p.v !== false), deletePost: () => communityAdmin.deletePost(p.id),
+            hideComment: () => communityAdmin.hideComment(p.id, p.v !== false), deleteComment: () => communityAdmin.deleteComment(p.id), mute: () => communityAdmin.mute(p.agent, Number(p.minutes) || 0) };
+          if (!ops[p.op]) return send(res, 400, { error: '모르는 관리 작업' });
+          const out = ops[p.op]();
+          logEvent('boss', 'community', `🛡️ 커뮤니티 관리: ${p.op}${p.agent ? ` ${nameOf(p.agent)}` : ''}${p.id ? ` #${p.id}` : ''}`, {});
+          return send(res, 200, { ok: true, out });
+        }
+        if (comm[1] === 'settings') {
+          const c = getConfig();
+          saveConfig({ ...c, community: p.on !== false, communityEveryMin: Math.max(10, Number(p.everyMin) || 60), communityDailyMax: Math.max(0, Number(p.dailyMax) || 0),
+            communityHours: Array.isArray(p.hours) && p.hours.length === 2 ? p.hours.map((x) => Math.max(0, Math.min(24, Number(x)))) : c.communityHours });
+          return send(res, 200, { ok: true });
+        }
+        if (comm[1] === 'break') { const who = p.agent && ROSTER[p.agent] ? [p.agent] : pickBreakers(2); who.forEach((a) => startBreak(a, '사장님이 "지금 수다 시간!" 을 외쳤어')); return send(res, 200, { started: who }); }
+      } catch (e) { return send(res, 400, { error: e.message }); }
+    }
     // ⏰ 반복 지시 — 보기 · 만들기/고치기 · 지우기 · 지금 한 번 돌리기
     if (url.pathname === '/api/schedules' && req.method === 'GET') return send(res, 200, { schedules: getSchedules().map((x) => ({ ...x, next: nextRun(x) })) });
     if (url.pathname === '/api/schedules' && req.method === 'POST') {
@@ -531,6 +601,8 @@ const app = async (req, res) => {
         logEvent('boss', approved ? 'approve' : 'reject',
           `${r.id} ${approved ? (commit ? `승인 + 커밋 ${commit}` : '승인') : rerun ? '반려 → 다시 시킴' : '반려'}${comment ? ': ' + comment : ''} (${nameOf(r.from)})`, { report: r.id, to: r.from });
         setAgent(r.from, { message: voiceMsg(r.from, approved ? 'approve' : 'reject') });
+        // 기쁘거나 서운한 일 → 가끔 커뮤니티에 한마디 (config.communityReactChance, 기본 0.35)
+        if (ROSTER[r.from] && getConfig().community !== false && Math.random() < Number(getConfig().communityReactChance ?? 0.35)) startBreak(r.from, approved ? `방금 사장님이 내 보고서(${r.title})를 승인했어!` : `방금 사장님이 내 보고서(${r.title})를 반려했어${comment ? `: ${comment}` : ''}`);
         return send(res, 200, r);
       }
     }
@@ -550,5 +622,7 @@ http.createServer(app).on('error', () => {}).listen(PORT, LISTEN === '0.0.0.0' ?
 startNotifier();
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
+// 🍜 커뮤니티 쉬는 시간 — 1분마다 확인 (주기·시간대·하루 상한은 config.community*)
+setInterval(() => { try { communityTick(); } catch {} }, 60000);
 // 반복 지시 — 30초마다 이번 분에 돌릴 예약 확인 (같은 분 두 번 없음)
 setInterval(() => { try { for (const sc of dueSchedules()) runSchedule(sc); } catch {} }, Number(process.env.GB_SCHED_MS || 30000));

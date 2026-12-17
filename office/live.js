@@ -9,7 +9,7 @@
   const NAMES = { boss: "사장님", chiikawa: "치이카와", hachiware: "하치와레", usagi: "우사기", shisa: "시사", momonga: "모몽가", kurimanju: "쿠리만쥬", rakko: "랏코", kongi: "콩이", pago: "파고" };
   const COLORS = { boss: "#C2506C", chiikawa: "#f0849c", hachiware: "#5b8def", usagi: "#f2a93b", shisa: "#e8973a", momonga: "#a77bd8", kurimanju: "#a8673a", rakko: "#2fa58a", kongi: "#7cb342", pago: "#8d6e52" };
   const ICON = { tool: "⚙️", cmd: "🔧", file: "✏️", say: "💬", start: "🚀", report: "📄", error: "⛔", assign: "📌", meet: "🗣️", meeting: "🛋️",
-    dm: "✉️", ask: "❓", answer: "💡", handoff: "📦", request: "📣", usage: "🪙", cancel: "✋", project: "📁" };
+    dm: "✉️", ask: "❓", answer: "💡", handoff: "📦", community: "🍜", request: "📣", usage: "🪙", cancel: "✋", project: "📁" };
   const KICON = { read: "📖", edit: "✏️", write: "📝", bash: "🔧", grep: "🔍", glob: "🔍", search: "🌐", fetch: "🌐" };
   const st = { who: null, open: localStorage.getItem("gb.live") !== "0", lines: [], max: 300 };
 
