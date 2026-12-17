@@ -10,6 +10,7 @@ import { addMemory, searchMemory, recentMemory } from './memory.mjs';
 import { sendMessage, inbox, teamStatus, ask, fmtMessages } from './team.mjs';
 import { logEvent, nameOf } from './lib.mjs';
 import { buildMap, mapText, findText } from './codemap.mjs';
+import { detectChecks, runCheck } from './checks.mjs';
 
 const AGENT = process.env.GB_AGENT || null, PROJECT = process.env.GB_PROJECT || null, TASK = process.env.GB_TASK || null;
 const CONSULT = process.env.GB_CONSULT === '1';
@@ -31,6 +32,8 @@ const TOOLS = [
   ...(ROOT_DIR ? [
     { name: 'code_map', description: '프로젝트 코드 지도: 파일마다 줄 수와 함수·클래스·내보내기 이름@줄번호. 파일을 열기 전에 먼저 봐서 어디를 읽을지 정해 (통째로 읽지 말고 그 줄 근처만). query 를 주면 관련 파일을 위로 올려 자세히 보여 준다.',
       inputSchema: { type: 'object', properties: { query: { type: 'string', description: '찾는 것 (기능·이름·키워드)' } } } },
+    { name: 'run_check', description: '프로젝트의 검증·빌드 명령을 돌리고 결과를 짧게(실패한 곳 위주) 받는다. 고친 뒤 꼭 이걸로 확인해 — 셸로 긴 로그를 직접 보지 마. name 없이 부르면 쓸 수 있는 명령 목록.',
+      inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'test · build · lint · typecheck · check(프로젝트 등록 명령) 등 — 목록에 있는 이름' } } } },
     { name: 'code_find', description: '프로젝트 전체에서 정규식으로 찾아 "파일:줄: 내용" 으로 짧게 돌려준다 (파일당 4줄, 대소문자 무시). 위치를 찾을 때 파일을 통째로 읽는 대신 써.',
       inputSchema: { type: 'object', properties: { pattern: { type: 'string', description: '찾을 정규식 (예: recentMessages|sendMessage)' } }, required: ['pattern'] } },
   ] : []),
@@ -58,6 +61,13 @@ async function call(name, a = {}) {
   if (name === 'memory_recent') return fmt(recentMemory({ project: PROJECT, limit: a.limit || 10 }));
   if (name === 'code_map') return mapText(buildMap(ROOT_DIR, PROJECT || 'workspace'), { query: a.query || '' });
   if (name === 'code_find') return findText(ROOT_DIR, a.pattern);
+  if (name === 'run_check') {
+    if (!a.name) { const all = detectChecks(ROOT_DIR, PROJECT); return Object.keys(all).length ? Object.entries(all).map(([k, v]) => `${k}: ${v.cmd}  (${v.from})`).join('\n') : '쓸 수 있는 검증 명령이 없어요 (프로젝트 탭에서 등록하세요).'; }
+    if (AGENT) logEvent(AGENT, 'cmd', `🧪 run_check ${a.name}`, { task: TASK });
+    const r = await runCheck(ROOT_DIR, String(a.name), PROJECT);
+    if (AGENT) logEvent(AGENT, 'say', r.text.split('\n')[0], { task: TASK });
+    return r.text;
+  }
   if (name === 'team_status') return `${teamStatus()}\n(나: ${AGENT || '사장님'})`;
   if (name === 'team_send') { const id = sendMessage({ from: ME, to: String(a.to || ''), text: a.text, task: TASK }); return `보냈어요 (#${id} → ${a.to === 'all' ? '모두' : nameOf(a.to)}).`; }
   if (name === 'team_inbox') { const rows = inbox(ME); return rows.length ? fmtMessages(rows) : '새 메시지가 없어요.'; }

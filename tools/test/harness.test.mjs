@@ -884,3 +884,37 @@ test('정찰 자동 — 작은 프로젝트(파일 300개 미만)에서는 정�
     assert.ok(!c.calls().some((x) => x.kind === 'scout'), '작은 프로젝트는 바로 실행');
   } finally { await c.stop(); }
 });
+
+test('run_check — 등록·감지된 명령만 돌리고, 긴 출력에서 실패한 곳 위주로 짧게 돌려준다', async () => {
+  const c = await company();
+  const noisy = 'for (let i = 0; i < 3000; i++) console.log("ok line " + i); console.error("Error: expected 3 but got 4 at sum.js:12"); process.exit(1);';
+  fs.writeFileSync(path.join(c.proj, 'package.json'), JSON.stringify({ name: 't', scripts: { test: `node -e "${noisy.replace(/"/g, '\\"')}"`, build: 'node -e "console.log(1)"' } }));
+  const m = mcp({ ...c.env, GB_AGENT: 'usagi', GB_PROJECT: 'proj', GB_ROOT: c.proj });
+  try {
+    const list = (await m.tool('run_check')).content[0].text;
+    assert.match(list, /test: npm test --silent/); assert.match(list, /build: npm run build --silent/);
+    const r = (await m.tool('run_check', { name: 'test' })).content[0].text;
+    assert.match(r, /^❌ 실패 \(exit 1\)/); assert.match(r, /Error: expected 3 but got 4 at sum\.js:12/, '실패 줄은 남김');
+    assert.ok(r.length < 4500, `짧게 (${r.length}자, 원래 약 4만 자)`); assert.match(r, /줄 생략/);
+    assert.match((await m.tool('run_check', { name: 'build' })).content[0].text, /^✅ 통과/);
+    assert.match((await m.tool('run_check', { name: 'rm -rf /' })).content[0].text, /명령이 없어요/, '아무 명령이나 안 받음');
+  } finally { m.close(); await c.stop(); }
+});
+
+test('역할별 바깥 도구 — 우사기 Playwright·Context7, 시사 Playwright, 하치와레 Context7, 콩이는 회사 도구만 · 끌 수 있다', async () => {
+  const c = await company();
+  try {
+    for (const to of ['usagi', 'shisa', 'hachiware', 'kongi']) { const t = await c.api('/api/request', { text: `일 ${to}`, to, project: 'proj' }); await untilReport(c, t.id); }
+    const mcpOf = (to) => c.calls().find((x) => x.kind === 'work' && x.prompt.includes(`일 ${to}`)).mcp.sort();
+    assert.deepEqual(mcpOf('usagi'), ['context7', 'office', 'playwright']);
+    assert.deepEqual(mcpOf('shisa'), ['office', 'playwright'], 'Gemini 도 직원 전용 홈으로');
+    assert.deepEqual(mcpOf('hachiware'), ['context7', 'office'], 'Codex 도 -c mcp_servers');
+    assert.deepEqual(mcpOf('kongi'), ['office'], '잡무 담당은 회사 도구만 (토큰 절약)');
+    assert.match(c.calls().find((x) => x.prompt.includes('일 usagi')).prompt, /playwright 도구로 실제로 열어 확인해/);
+  } finally { await c.stop(); }
+  const d = await company({ config: { extMcp: false } });
+  try {
+    const t = await d.api('/api/request', { text: '일', to: 'usagi', project: 'proj' }); await untilReport(d, t.id);
+    assert.deepEqual(d.calls().find((x) => x.kind === 'work').mcp, ['office']);
+  } finally { await d.stop(); }
+});

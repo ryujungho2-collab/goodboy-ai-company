@@ -14,6 +14,7 @@ import { ATTACH } from './files.mjs';
 import { parseQuery, arxivById, arxivSearch, doiMeta, downloadPdf, savePdf, extractText } from './papers.mjs';
 import { addMemory } from './memory.mjs';
 import { buildMap, mapText } from './codemap.mjs';
+import { extServers } from './extmcp.mjs';
 import { inbox, fmtMessages, getMessage, sendMessage } from './team.mjs';
 import { addGeminiUsage, markGeminiExhausted, geminiExhausted, allLimits, engineKey, exhaustedEngines } from './limits.mjs';
 
@@ -276,7 +277,7 @@ ${context()}${briefText()}
 ${task.desc && task.desc !== task.title ? task.desc : ''}
 ${task.feedback ? `\n사장님/팀장의 수정 요청: ${task.feedback}\n` : ''}${criteriaText()}${task.from === 'boss' || task.followOf ? recentContext() : ''}${isReviewTask() ? reviewDiff() + REVIEW_RULES : ''}
 ${attachments()}
-${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${scoutText()}${getConfig().tokenRules === false ? "" : TOKEN_RULES}${engine === 'claude' && SUBAGENT_ON() ? CLAUDE_SUB_RULE : ''}${RULES}
+${memoryOn() ? MEMORY_RULES : ''}${inboxText()}${handoffText()}${scoutText()}${extHints()}${getConfig().tokenRules === false ? "" : TOKEN_RULES}${engine === 'claude' && SUBAGENT_ON() ? CLAUDE_SUB_RULE : ''}${RULES}
 ${voiceRule(who)}`;
 }
 // 지난 세션에 이어 보낼 짧은 지시 — 프로젝트 설명·첨부는 세션에 이미 있다
@@ -422,6 +423,7 @@ const TOKEN_RULES = `
 - node_modules·dist·build·.git·잠금 파일(package-lock 등)·로그·이미지, ~/.claude·~/.codex·~/.gemini 같은 도구 설정 폴더는 열지 마.
 - 프로젝트 브리핑·공유 기억에 있는 사실은 다시 찾아보지 마. 할 일에 필요한 만큼만 보고 바로 고쳐.
 - 여러 파일을 볼 땐 도구를 한꺼번에 불러 한 단계에 끝내.
+- 고친 뒤 확인은 run_check(test·build·lint·typecheck) 로 — 결과가 실패한 곳 위주로 짧게 온다. 긴 로그를 셸로 직접 보지 마.
 `;
 // 도구 출력 상한 (글자 수, config.toolOutputLimit · 기본 12000 · 0 이면 끔) — 엔진마다 공식 설정으로 넘긴다
 const OUT_LIMIT = () => Math.max(0, Number(getConfig().toolOutputLimit ?? 12000));
@@ -461,7 +463,7 @@ function outputCapArgs() {
 // team_ask 는 동료 세션이 답할 때까지 몇 분 기다리므로 도구 시간 제한을 넉넉히 준다 (기본 60~100초라 모자람).
 const memoryOn = () => engine !== 'prospero' && getConfig().memory !== false;
 const CONSULT_MODE = !!flag('--consult');
-const OFFICE_TOOLS = ['code_map', 'code_find', 'memory_search', 'memory_add', 'memory_recent', 'team_status', 'team_send', 'team_inbox', ...(CONSULT_MODE ? [] : ['team_ask'])];
+const OFFICE_TOOLS = ['code_map', 'code_find', 'run_check', 'memory_search', 'memory_add', 'memory_recent', 'team_status', 'team_send', 'team_inbox', ...(CONSULT_MODE ? [] : ['team_ask'])];
 const TOOL_TIMEOUT_SEC = () => (Number(getConfig().teamAskTimeoutMin || 6) + 1) * 60;
 function memoryServer() {
   return { command: process.execPath, args: ['--no-warnings', path.join(ROOT, 'tools', 'office-mcp.mjs')],
@@ -471,23 +473,45 @@ function memoryServer() {
 function memoryArgs() {
   if (!memoryOn()) return { args: [], env: null, tools: [] };
   const m = memoryServer(), base = path.join(LOGS, `${task.id}.${who}${CONSULT_MODE ? '.consult' : ''}`);
+  // 바깥 오픈소스 도구(Playwright·Context7·Serena)는 역할에 맞는 직원의 본 업무 세션에만 (회의·상담·정찰·분배엔 안 붙임)
+  const ext = asAgent || planMode ? { servers: {}, notes: [] } : extServers(who, cwd, engine, path.join(LOGS, `${task.id}.shots`));
+  for (const n of ext.notes) logEvent(who, 'say', n, { task: task.id });
+  const extNames = Object.keys(ext.servers);
+  if (extNames.length && !extLogged) { extLogged = true; logEvent(who, 'say', `🧰 도구: ${extNames.join(', ')}`, { task: task.id }); }
   if (engine === 'claude') {
-    fs.writeFileSync(`${base}.mcp.json`, JSON.stringify({ mcpServers: { office: m } }));
-    return { args: ['--mcp-config', `${base}.mcp.json`], env: { MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_SEC() * 1000) }, tools: OFFICE_TOOLS.map((t) => `mcp__office__${t}`) };
+    fs.writeFileSync(`${base}.mcp.json`, JSON.stringify({ mcpServers: { office: m, ...ext.servers } }));
+    // MCP_TIMEOUT = 서버 시작 대기 (npx·uvx 첫 실행은 받느라 느리다)
+    return { args: ['--mcp-config', `${base}.mcp.json`], env: { MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_SEC() * 1000), MCP_TIMEOUT: '90000' },
+      tools: [...OFFICE_TOOLS.map((t) => `mcp__office__${t}`), ...extNames.map((n) => `mcp__${n}`)] };
   }
   if (engine === 'codex') {   // -c 값은 TOML — JSON 문자열은 TOML 기본 문자열과 같은 꼴이라 그대로 쓴다
-    const env = Object.entries(m.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ');
-    return { args: ['-c', `mcp_servers.office.command=${JSON.stringify(m.command)}`, '-c', `mcp_servers.office.args=${JSON.stringify(m.args)}`,
-      '-c', `mcp_servers.office.env={ ${env} }`, '-c', 'mcp_servers.office.default_tools_approval_mode="approve"',   // exec 는 승인창이 없어서 미리 허용
-      '-c', `mcp_servers.office.tool_timeout_sec=${TOOL_TIMEOUT_SEC()}`], env: null, tools: [] };
+    const toml = (name, s, timeout) => {
+      const env = s.env ? Object.entries(s.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ') : '';
+      return ['-c', `mcp_servers.${name}.command=${JSON.stringify(s.command)}`, '-c', `mcp_servers.${name}.args=${JSON.stringify(s.args)}`,
+        ...(env ? ['-c', `mcp_servers.${name}.env={ ${env} }`] : []), '-c', `mcp_servers.${name}.default_tools_approval_mode="approve"`,   // exec 는 승인창이 없어서 미리 허용
+        '-c', `mcp_servers.${name}.tool_timeout_sec=${timeout}`, '-c', `mcp_servers.${name}.startup_timeout_sec=90`];
+    };
+    return { args: [...toml('office', m, TOOL_TIMEOUT_SEC()), ...extNames.flatMap((n) => toml(n, ext.servers[n], 180))], env: null, tools: [] };
   }
-  if (engine === 'gemini') return geminiHome({ ...m, timeout: TOOL_TIMEOUT_SEC() * 1000 });
+  if (engine === 'gemini') return geminiHome({ ...m, timeout: TOOL_TIMEOUT_SEC() * 1000 }, ext.servers);
   return { args: [], env: null, tools: [] };
+}
+let extLogged = false;
+// 붙은 바깥 도구를 언제 쓰면 좋은지 — 본 업무 지시에만 짧게
+const EXT_HINTS = {
+  playwright: '- 화면을 고쳤으면 playwright 도구로 실제로 열어 확인해 (browser_navigate → browser_snapshot 으로 요소 확인, 필요할 때만 스크린샷 — 파일로 저장된다).',
+  context7: '- 라이브러리·프레임워크 API 가 확실하지 않으면 지어내지 말고 context7 도구로 그 버전의 공식 문서를 찾아봐 (resolve-library-id → 문서 조회).',
+  serena: '- 함수·클래스의 정의와 그걸 쓰는 곳은 serena 도구(find_symbol · find_referencing_symbols · get_symbols_overview)로 정확히 찾아 — 파일을 통째로 읽지 말고.',
+};
+function extHints() {
+  if (asAgent || planMode || !memoryOn()) return '';
+  const names = Object.keys(extServers(who, cwd, engine, '').servers);
+  return names.length ? `\n쓸 수 있는 전문 도구:\n${names.map((n) => EXT_HINTS[n]).filter(Boolean).join('\n')}\n` : '';
 }
 // Gemini CLI 는 실행마다 MCP 를 붙이는 옵션이 없다 → 직원 전용 홈(GEMINI_CLI_HOME, OS 임시 폴더)을 만들어
 // 사장님 설정 + 신뢰 폴더 + 기억 서버를 넣는다. 사장님의 ~/.gemini 는 건드리지 않는다.
 // 인증: API 키는 ~/.gemini/.env 에서 읽어 환경 변수로만 넘기고(파일 복사 안 함), Google 로그인은 자격 파일을 링크한다.
-function geminiHome(m) {
+function geminiHome(m, extra = {}) {
   const real = path.join(process.env.GEMINI_CLI_HOME || os.homedir(), '.gemini');
   // 회사 폴더마다 따로 (테스트용 임시 회사와 섞이지 않게) — 자격 파일이 프로젝트 폴더 안에 생기지 않도록 OS 임시 폴더에
   const tag = createHash('sha1').update(DATA).digest('hex').slice(0, 8);
@@ -495,7 +519,7 @@ function geminiHome(m) {
   fs.mkdirSync(dir, { recursive: true });
   const readJ = (f) => { try { return JSON.parse(fs.readFileSync(path.join(real, f), 'utf8')); } catch { return {}; } };
   const user = readJ('settings.json');
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), office: { ...m, trust: true } },
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ ...user, mcpServers: { ...(user.mcpServers || {}), office: { ...m, trust: true }, ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, { ...v, trust: true, timeout: 180000 }])) },
     ...(OUT_LIMIT() ? { tools: { ...(user.tools || {}), truncateToolOutputThreshold: OUT_LIMIT() } } : {}) }, null, 2));
   const trust = { ...readJ('trustedFolders.json') };
   // 신뢰 안 된 폴더에선 Gemini 가 MCP 를 끈다 → 이번 작업 폴더만 신뢰로 추가
@@ -688,6 +712,10 @@ function run(prompt, { readOnly = false, model = null, resume = null, report = f
       if (ev.type === 'thread.started' && ev.thread_id) sessionId = ev.thread_id;
       if (ev.type === 'turn.completed' && ev.usage) { usage.in += ev.usage.input_tokens || 0; usage.cached += ev.usage.cached_input_tokens || 0; usage.out += ev.usage.output_tokens || 0; }
       if (ev.type === 'item.started' || ev.type === 'item.completed') produced = true;
+      if (ev.type === 'item.started' && it.type === 'mcp_tool_call') {   // 회사·바깥 MCP 도구 사용도 활동 로그에
+        setMe({ status: 'working', message: `⚙️ ${it.server}.${it.tool}` });
+        logEvent(who, 'tool', `${it.server}.${it.tool}`, { task: task.id, k: 'tool', a: short(`${it.server}.${it.tool}`, 40) });
+      }
       if (ev.type === 'item.started' && it.type === 'command_execution') {
         setMe({ status: 'working', message: `🔧 ${short(prettyCmd(it.command), 60)}` });
         logEvent(who, 'cmd', short(prettyCmd(it.command), 160), { task: task.id });

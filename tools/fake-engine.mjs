@@ -48,6 +48,10 @@ const kind = /회사 "Good Boy"의 정찰병이야/.test(prompt) ? 'scout'
 
 if (process.env.GB_FAKE_LOG) fs.appendFileSync(process.env.GB_FAKE_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, engine, kind, schema, sessionId, resumeId, readOnly, model, effort, cwd: process.cwd(), prompt,
   // 도구 출력 상한을 받았는지 — Claude 환경 변수 · Codex -c tool_output_token_limit · Gemini 홈 settings.json
+  // 붙은 MCP 서버 이름들 (회사 office + 역할별 바깥 도구)
+  mcp: engine === 'claude' ? (() => { try { return Object.keys(JSON.parse(fs.readFileSync(val('--mcp-config'), 'utf8')).mcpServers); } catch { return []; } })()
+    : engine === 'codex' ? args.map((x) => /^mcp_servers\.([\w-]+)\.command=/.exec(x)?.[1]).filter(Boolean)
+    : engine === 'gemini' ? (() => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(process.env.GEMINI_CLI_HOME || '', '.gemini', 'settings.json'), 'utf8')).mcpServers || {}); } catch { return []; } })() : [],
   // 이른 압축 · Claude 하위 정찰 에이전트
   compact: engine === 'claude' ? val('--autocompact') : engine === 'codex' ? (args.find((x) => x.startsWith('model_auto_compact_token_limit=')) || '').split('=')[1] || null : null,
   subagent: engine === 'claude' ? !!val('--agents') && (val('--allowedTools') || '').split(',').includes('Agent') : false,

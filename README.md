@@ -131,6 +131,28 @@ Claude·Codex·Gemini 직원이 **같은 기억 저장소**를 MCP 도구로 씁
 | `memoryEmbedUrl` | `http://localhost:11434/v1/` | 임베딩 서버 (OpenAI 호환) |
 | `memoryEmbedModel` | `bge-m3` | 임베딩 모델 |
 
+## 직원 도구
+
+모든 직원(Claude·Codex·Gemini)은 회사 MCP 도구를 받고, 역할에 맞는 직원만 바깥 오픈소스 도구를 더 받습니다
+(도구 설명도 매 왕복 다시 읽히므로 모두에게 붙이지 않습니다).
+
+| 도구 | 누구 | 하는 일 |
+|---|---|---|
+| `run_check` (회사) | 모두 | 프로젝트에 등록된 검증 명령과 프로젝트 파일로 알아낸 test·build·lint·typecheck(npm·pnpm·yarn·pytest·cargo·go)만 실행하고, 결과는 실패한 곳 위주로 4천 자 안에서. 아무 명령이나 받지 않음 |
+| `code_map` · `code_find` (회사) | 모두 | 코드 지도·위치 찾기 (아래) |
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | 우사기·시사 | 설치된 크롬을 창 없이 열어 화면 확인 (스크린샷은 파일로) |
+| [Context7](https://github.com/upstash/context7) | 하치와레·우사기·모몽가 | 라이브러리 최신 공식 문서 찾기 |
+| [Serena](https://github.com/oraios/serena) (선택) | 기본 없음 | 언어 서버로 정의·참조 찾기. uv 필요(`winget install astral-sh.uv`). 이 회사 프로젝트에선 효과를 확인 못 해 기본에서 뺌 |
+
+진짜 엔진 확인: 우사기(Haiku)가 Playwright 로 사무실 화면을 열어 제목·탭 이름을 정확히 읽었고, 모몽가(Haiku)는 Context7 로 Express 문서를 찾아
+못 찾은 부분은 '추정'으로 밝혔습니다. Playwright·Context7 은 `npx` 로 첫 실행 때 받습니다.
+
+| 설정 (`company/config.json`) | 기본 | 뜻 |
+|---|---|---|
+| `agentMcp` | 위 표 | 직원별 바깥 도구 (예: `{"hachiware": ["context7", "serena"]}`) |
+| `extMcp` | `true` | `false` 면 바깥 도구를 모두 끔 (회사 도구만) |
+| `context7Key` | 없음 | Context7 API 키 (없어도 됨, 무료 사용량 제한) |
+
 ## 토큰 아끼기
 
 에이전트는 도구를 한 번 쓸 때마다 그때까지의 대화 전체를 다시 읽어서, 한 번 크게 읽은 파일·출력이 이후 모든 단계의 비용이 됩니다
@@ -187,6 +209,7 @@ KV 캐시 메모리가 약 절반이 되어 같은 VRAM 에 더 긴 맥락이 �
 
 ## 오픈소스
 
+- [Playwright MCP](https://github.com/microsoft/playwright-mcp) (Apache-2.0, Microsoft) · [Context7 MCP](https://github.com/upstash/context7) (MIT, Upstash) · [Serena](https://github.com/oraios/serena) (MIT, Oraios, 선택) — 직원 도구, npx·uvx 로 실행 (저장소에는 없음)
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT, Kazuhiko Arase) — `office/vendor/qrcode.js`, 휴대폰 접속 QR
 - 의미 검색 모델 [BGE-M3](https://huggingface.co/BAAI/bge-m3) (MIT, BAAI) — Ollama 로 받아 씀 (저장소에는 없음)
 
