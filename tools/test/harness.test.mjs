@@ -23,7 +23,7 @@ async function company({ limits = null, config = {}, env: extraEnv = {} } = {}) 
   fs.writeFileSync(path.join(proj, 'README.md'), '# 테스트 프로젝트\n');
   git('init', '-q'); git('add', '.'); git('commit', '-q', '-m', 'init');
   const port = await freePort();
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ companyName: 'Test', port, ...config }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ companyName: 'Test', port, community: false, ...config }));
   fs.writeFileSync(path.join(data, 'projects.json'), JSON.stringify([{ id: 'proj', name: 'proj', path: proj, addedAt: new Date().toISOString() }]));
   const limitsFile = path.join(dir, 'limits.json');
   fs.writeFileSync(limitsFile, JSON.stringify(limits || {}));
@@ -920,7 +920,7 @@ test('역할별 바깥 도구 — 우사기 Playwright·Context7, 시사 Playwri
 });
 
 test('커뮤니티 — 직원은 쉬는 시간에 글·댓글·반응만, 관리는 사장님 PC 화면에서만', async () => {
-  const c = await company();
+  const c = await company({ config: { community: true, communityGapMin: 600 } });
   const port = (await c.api('/api/remote')).port, base = `http://127.0.0.1:${port}`;
   const boss = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, j: await r.json() }));
   const other = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, j: await r.json() }));
@@ -948,5 +948,25 @@ test('커뮤니티 — 직원은 쉬는 시간에 글·댓글·반응만, 관리
     assert.equal((await boss('/api/community/settings', { on: true, everyMin: 30, dailyMax: 5, hours: [10, 20] })).status, 200);
     assert.deepEqual((await c.api('/api/community')).settings.hours, [10, 20]);
     assert.equal((await boss('/api/community/admin', { op: 'deletePost', id: up.id })).status, 200);
+  } finally { await c.stop(); }
+});
+
+test('라운지 자율 대화 — @부르면 그 직원이 먼저 와서 답하고, 답글에 답글로 이어진다', async () => {
+  const c = await company({ config: { community: true, communityGapMin: 600 }, env: { GB_LOUNGE_MS: '400' } });
+  try {
+    const { id } = await c.api('/api/community/post', { board: 'chat', title: '', body: '@우사기 오늘 점심 뭐 먹었어?' });
+    const p1 = await c.waitFor(async () => { const r = await c.api('/api/community'); const p = r.posts.find((x) => x.id === id); return p?.comments.find((x) => x.author === 'usagi') && p; }, '우사기 답글', 20000);
+    const u1 = p1.comments.find((x) => x.author === 'usagi');
+    assert.match(u1.body, /@사장님/);
+    assert.ok(p1.reactions.some((r) => r.emoji === '❤️' && r.who.includes('usagi')), '반응도');
+    // 사장님이 우사기 답글에 답글 → 우사기가 그 답글에 다시 답글 (스레드)
+    const { id: b2 } = await c.api('/api/community/comment', { post: id, parent: u1.id, body: '라멘이 최고지!' });
+    const p2 = await c.waitFor(async () => { const r = await c.api('/api/community'); const p = r.posts.find((x) => x.id === id); return p?.comments.find((x) => x.author === 'usagi' && x.parent === b2) && p; }, '우사기 두 번째 답글', 20000);
+    assert.ok(p2.comments.find((x) => x.id === b2).likes.includes('usagi'), '사장님 답글에 하트');
+    const r = await c.api('/api/community');
+    assert.ok(r.agents.usagi.status, '상태 한마디'); assert.equal(r.counts.by.boss, 1);
+    // 토글 반응 (사장님)
+    assert.equal((await c.api('/api/community/react', { post: id, emoji: '👍' })).on, true);
+    assert.equal((await c.api('/api/community/react', { post: id, emoji: '👍' })).on, false, '다시 누르면 취소');
   } finally { await c.stop(); }
 });

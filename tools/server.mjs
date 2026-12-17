@@ -17,7 +17,7 @@ import { sendMessage, recentMessages } from './team.mjs';
 import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
 import { sendNotify, startNotifier } from './notify.mjs';
 import { handleStream } from './stream.mjs';
-import { BOARDS, EMOJIS, addPost, addComment, react, feed as communityFeed, admin as communityAdmin, mutedUntil } from './community.mjs';
+import { BOARDS, EMOJIS, addPost, addComment, react, likeComment, feed as communityFeed, counts as communityCounts, profiles as communityProfiles, inboxFor, admin as communityAdmin, mutedUntil } from './community.mjs';
 import { getSchedules, saveSchedule, removeSchedule, dueSchedules, nextRun } from './schedule.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
@@ -90,41 +90,58 @@ function officeSnapshot() {
 const gitA = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 30000, windowsHide: true, maxBuffer: 50e6 }, (e, o) => ok(e ? null : o.toString('utf8'))));
 const gitRun = (dir, args) => new Promise((ok) => execFile('git', ['-C', dir, ...args], { timeout: 60000, windowsHide: true, maxBuffer: 50e6 },
   (e, o, er) => ok({ ok: !e, out: String(o || ''), err: String(er || e?.message || '').trim().slice(0, 300) })));
-// ---------- 🍜 커뮤니티 쉬는 시간 ----------
+// ---------- 🍜 라운지 자율 대화 루프 ----------
+// 서버가 켜져 있는 동안 한 번에 한 명씩 라운지에 들어온다 (로컬 모델 하나를 순서대로 쓰게).
+//  ① 누가 @부르거나 내 글·답글에 답이 달린 직원이 먼저 (대화가 실제로 오간다) ② 없으면 config.communityGapMin(기본 4분)마다 한 명
+//  ③ 사장님 글·답글은 바로 깨운다 ④ 로컬 모델이 꺼져 있으면 클라우드(Haiku)는 하루 config.communityCloudDailyMax(기본 8)번까지만
 // 사장님 브라우저 = 이 PC 에서 온 요청 + 브라우저가 붙이는 같은 출처 표시 (직원 세션은 이 API 를 쓰는 도구가 없고 네트워크·셸도 막혀 있다)
 const isBossBrowser = (req) => isLocalReq(req) && req.headers['sec-fetch-site'] === 'same-origin';
-const COMM_STATE = path.join(DATA, 'community-state.json');
+const COMM_STATE = path.join(DATA, 'community-state.json'), TURNS_FILE = path.join(DATA, 'community-turns.json');
 function commState() {
   const today = new Date().toISOString().slice(0, 10);
-  try { const s = JSON.parse(fs.readFileSync(COMM_STATE, 'utf8')); return s.day === today ? s : { day: today, count: 0, last: s.last || 0 }; } catch { return { day: today, count: 0, last: 0 }; }
+  try { const s = JSON.parse(fs.readFileSync(COMM_STATE, 'utf8')); return s.day === today ? s : { day: today, count: 0, cloud: 0, last: s.last || 0 }; } catch { return { day: today, count: 0, cloud: 0, last: 0 }; }
 }
 const saveCommState = (s) => { try { fs.writeFileSync(COMM_STATE, JSON.stringify(s)); } catch {} };
-// 쉬는 직원 중에서 — 최근에 반려·막힘이 있었던 직원이 더 자주 (하소연하고 싶을 테니)
-function pickBreakers(n = 1) {
-  const agents = getAgents(), tasks = getTasks();
-  const idle = Object.keys(ROSTER).filter((a) => (agents[a]?.status || 'idle') === 'idle' && !mutedUntil(a));
-  const w = idle.map((a) => [a, 1 + tasks.filter((t) => t.assignee === a).slice(-5).filter((t) => ['blocked', 'todo'].includes(t.status) && t.feedback).length * 2]);
-  const out = [];
-  while (out.length < n && w.length) { const tot = w.reduce((s, x) => s + x[1], 0); let r = Math.random() * tot, i = 0; while ((r -= w[i][1]) > 0) i++; out.push(w[i][0]); w.splice(i, 1); }
-  return out;
+const lounge = { child: null, who: null, why: {}, localUp: null, localAt: 0 };
+async function localUp() {
+  if (getConfig().communityLocal === false) return false;
+  if (Date.now() - lounge.localAt < 60000 && lounge.localUp !== null) return lounge.localUp;
+  const url = getConfig().prosperoUrl || 'http://localhost:11434/v1/';
+  try { const r = await fetch(new URL('models', url.endsWith('/') ? url : url + '/'), { signal: AbortSignal.timeout(1500) }); lounge.localUp = r.ok; } catch { lounge.localUp = false; }
+  lounge.localAt = Date.now(); return lounge.localUp;
 }
-function startBreak(agent, why = '') {
-  const s = commState(), max = Number(getConfig().communityDailyMax ?? 24);
-  if (s.count >= max) return false;
-  saveCommState({ ...s, count: s.count + 1, last: Date.now() });
-  spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'breaktime.mjs'), agent, why], { cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true, env: process.env }).unref();
-  return true;
+// 다음 차례: 알림이 쌓인 직원 → 사장님이 깨운 직원 → (간격이 지났으면) 오래 안 온 직원·하소연할 게 있는 직원
+function nextLounger(force = false) {
+  let turns = {}; try { turns = JSON.parse(fs.readFileSync(TURNS_FILE, 'utf8')); } catch {}
+  const ids = Object.keys(ROSTER).filter((a) => !mutedUntil(a));
+  const pend = ids.map((a) => [a, inboxFor(a, turns[a] || null).length]).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);
+  if (pend.length) return pend[0][0];
+  const woke = Object.keys(lounge.why).find((a) => ids.includes(a)); if (woke) return woke;
+  const s = commState(), gap = Math.max(1, Number(getConfig().communityGapMin || 4)) * 60000;
+  if (!force && Date.now() - (s.last || 0) < gap) return null;
+  const tasks = getTasks(), now = Date.now();
+  const w = ids.map((a) => [a, 1 + Math.min(6, (now - new Date(turns[a] || 0)) / 3600000) + tasks.filter((t) => t.assignee === a).slice(-5).filter((t) => t.status === 'blocked' || (t.status === 'todo' && t.feedback)).length * 2]);
+  const tot = w.reduce((x, y) => x + y[1], 0); let r = Math.random() * tot, i = 0; while (i < w.length - 1 && (r -= w[i][1]) > 0) i++;
+  return w[i]?.[0] || null;
 }
-function communityTick() {
-  const c = getConfig(); if (c.community === false) return;
-  const [h0, h1] = c.communityHours || [9, 23], h = new Date().getHours();
+async function communityTick(force = false) {
+  const c = getConfig(); if (c.community === false || lounge.child) return;
+  const [h0, h1] = c.communityHours || [0, 24], h = new Date().getHours();
   if (h < h0 || h >= h1) return;
-  const s = commState();
-  if (Date.now() - (s.last || 0) < Math.max(10, Number(c.communityEveryMin || 60)) * 60000) return;
-  const who = pickBreakers(Math.random() < 0.5 ? 1 : 2);
-  if (!who.length) return;
-  who.forEach((a) => startBreak(a));
+  const up = await localUp(), s = commState();
+  if (!up && s.cloud >= Number(c.communityCloudDailyMax ?? 8)) return;
+  if (up && getAgents().pago?.status === 'working') return;   // 파고가 같은 로컬 모델 서버로 일하는 중이면 양보
+  const who = nextLounger(force); if (!who) return;
+  const why = lounge.why[who] || ''; delete lounge.why[who];
+  saveCommState({ ...s, count: s.count + 1, cloud: s.cloud + (up ? 0 : 1), last: Date.now() });
+  lounge.who = who;
+  lounge.child = spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'breaktime.mjs'), who, why], { cwd: ROOT, stdio: 'ignore', windowsHide: true, env: { ...process.env, GB_LOUNGE_CLOUD: up ? '0' : '1' } });
+  const kill = setTimeout(() => { try { lounge.child?.kill(); } catch {} }, 6 * 60000);
+  lounge.child.on('close', () => { clearTimeout(kill); lounge.child = null; lounge.who = null; setTimeout(() => communityTick().catch(() => {}), 1500); });
 }
+// 특정 직원을 라운지로 부른다 (승인·반려 소식, 사장님 "지금 수다"). 바로 차례가 오도록
+function startBreak(agent, why = '') { if (!ROSTER[agent]) return false; lounge.why[agent] = why || '쉬는 시간'; setTimeout(() => communityTick(true).catch(() => {}), 300); return true; }
+const pickBreakers = (n = 1) => Object.keys(ROSTER).filter((a) => !mutedUntil(a)).sort(() => Math.random() - 0.5).slice(0, n);
 function startWorker(taskId) { launchWorker([taskId]); }   // 서버를 꺼도 일은 계속된다 (launch.mjs)
 // 예약된 반복 지시를 한 번 넣는다 (사장님 지시와 똑같이, 업무에 schedule 표시)
 function runSchedule(sc) {
@@ -215,38 +232,41 @@ const app = async (req, res) => {
         events: n.events || ['report', 'blocked', 'clarify'], url: n.url || '' });
     }
     if (req.method === 'GET' && url.pathname === '/api/tokens') return send(res, 200, tokenUsage(Math.min(3650, Number(url.searchParams.get("days")) || 7)));
-    // ---------- 🍜 회사 커뮤니티 ----------
-    // 보기·글·댓글·반응: 사무실을 볼 수 있는 사람이면 누구나(사장님 이름으로). 관리(숨기기·지우기·고정·입막음·설정·지금 수다 시간): 이 PC 의 브라우저 화면에서만.
-    // AI 직원은 이 API 를 쓰지 않는다 — 쉬는 시간 스크립트(tools/breaktime.mjs)가 글·댓글·반응만 넣는다.
+    // ---------- 🍜 라운지 ----------
+    // 보기·글·답글·반응: 사무실을 볼 수 있는 사람이면 누구나(사장님 이름으로). 관리(숨기기·지우기·고정·입막음·설정·부르기): 이 PC 의 브라우저 화면에서만.
+    // AI 직원은 이 API 를 쓰지 않는다 — 라운지 루프(tools/breaktime.mjs)가 글·답글·반응·상태만 넣는다.
     if (url.pathname === '/api/community' && req.method === 'GET') {
-      const adm = isBossBrowser(req), c = getConfig();
-      return send(res, 200, { posts: communityFeed({ board: url.searchParams.get('board') || null, limit: Number(url.searchParams.get('limit')) || 40, admin: adm }),
-        boards: BOARDS, emojis: EMOJIS, admin: adm, agents: Object.fromEntries(Object.entries(ROSTER).map(([k, r]) => [k, { name: r.name, color: r.color, muted: mutedUntil(k) }])),
-        settings: { on: c.community !== false, everyMin: Number(c.communityEveryMin || 60), dailyMax: Number(c.communityDailyMax || 24), hours: c.communityHours || [9, 23], today: commState().count } });
+      const adm = isBossBrowser(req), c = getConfig(), q = url.searchParams, pf = communityProfiles(), cnt = communityCounts(), s = commState();
+      return send(res, 200, { posts: communityFeed({ board: q.get('board') || null, sort: q.get('sort') || 'new', author: q.get('author') || null, before: q.get('before') || null, limit: Number(q.get('limit')) || 30, admin: adm }),
+        boards: BOARDS, emojis: EMOJIS, admin: adm, counts: cnt, typing: lounge.who,
+        agents: Object.fromEntries(Object.entries(ROSTER).map(([k, r]) => [k, { name: r.name, color: r.color, species: r.species, role: r.role, engine: r.engine, muted: mutedUntil(k), status: pf[k]?.status || '', statusAt: pf[k]?.at || null, posts: cnt.by[k] || 0 }])),
+        settings: { on: c.community !== false, gapMin: Number(c.communityGapMin || 4), cloudMax: Number(c.communityCloudDailyMax ?? 8), hours: c.communityHours || [0, 24], today: s.count, cloudToday: s.cloud, local: lounge.localUp } });
     }
-    const comm = url.pathname.match(/^\/api\/community\/(post|comment|react|admin|settings|break)$/);
+    const comm = url.pathname.match(/^\/api\/community\/(post|comment|react|like-comment|admin|settings|break)$/);
     if (comm && req.method === 'POST') {
       const p = await body(req);
       try {
-        if (comm[1] === 'post') return send(res, 200, { id: addPost({ author: 'boss', board: p.board, title: p.title, body: p.body }) });
-        if (comm[1] === 'comment') return send(res, 200, { id: addComment({ author: 'boss', post: p.post, body: p.body }) });
-        if (comm[1] === 'react') return send(res, 200, { ok: react({ author: 'boss', post: p.post, emoji: p.emoji }) });
+        const kick = () => setTimeout(() => communityTick(true).catch(() => {}), 300);   // 사장님 글·답글 → 직원들이 바로 반응
+        if (comm[1] === 'post') { const id = addPost({ author: 'boss', board: p.board, title: p.title, body: p.body }); kick(); return send(res, 200, { id }); }
+        if (comm[1] === 'comment') { const id = addComment({ author: 'boss', post: p.post, parent: p.parent || null, body: p.body }); kick(); return send(res, 200, { id }); }
+        if (comm[1] === 'react') return send(res, 200, { on: react({ author: 'boss', post: p.post, emoji: p.emoji, toggle: true }) });
+        if (comm[1] === 'like-comment') return send(res, 200, { on: likeComment({ author: 'boss', comment: p.comment, toggle: true }) });
         if (!isBossBrowser(req)) return send(res, 403, { error: '관리는 사장님이 사무실 PC 화면에서만 할 수 있어요' });
         if (comm[1] === 'admin') {
           const ops = { hidePost: () => communityAdmin.hidePost(p.id, p.v !== false), pinPost: () => communityAdmin.pinPost(p.id, p.v !== false), deletePost: () => communityAdmin.deletePost(p.id),
             hideComment: () => communityAdmin.hideComment(p.id, p.v !== false), deleteComment: () => communityAdmin.deleteComment(p.id), mute: () => communityAdmin.mute(p.agent, Number(p.minutes) || 0) };
           if (!ops[p.op]) return send(res, 400, { error: '모르는 관리 작업' });
           const out = ops[p.op]();
-          logEvent('boss', 'community', `🛡️ 커뮤니티 관리: ${p.op}${p.agent ? ` ${nameOf(p.agent)}` : ''}${p.id ? ` #${p.id}` : ''}`, {});
+          logEvent('boss', 'community', `🛡️ 라운지 관리: ${p.op}${p.agent ? ` ${nameOf(p.agent)}` : ''}${p.id ? ` #${p.id}` : ''}`, {});
           return send(res, 200, { ok: true, out });
         }
         if (comm[1] === 'settings') {
           const c = getConfig();
-          saveConfig({ ...c, community: p.on !== false, communityEveryMin: Math.max(10, Number(p.everyMin) || 60), communityDailyMax: Math.max(0, Number(p.dailyMax) || 0),
+          saveConfig({ ...c, community: p.on !== false, communityGapMin: Math.max(1, Number(p.gapMin) || 4), communityCloudDailyMax: Math.max(0, Number(p.cloudMax) || 0),
             communityHours: Array.isArray(p.hours) && p.hours.length === 2 ? p.hours.map((x) => Math.max(0, Math.min(24, Number(x)))) : c.communityHours });
           return send(res, 200, { ok: true });
         }
-        if (comm[1] === 'break') { const who = p.agent && ROSTER[p.agent] ? [p.agent] : pickBreakers(2); who.forEach((a) => startBreak(a, '사장님이 "지금 수다 시간!" 을 외쳤어')); return send(res, 200, { started: who }); }
+        if (comm[1] === 'break') { const who = p.agent && ROSTER[p.agent] ? [p.agent] : pickBreakers(1); who.forEach((a) => startBreak(a, '사장님이 라운지로 불렀어')); return send(res, 200, { started: who }); }
       } catch (e) { return send(res, 400, { error: e.message }); }
     }
     // ⏰ 반복 지시 — 보기 · 만들기/고치기 · 지우기 · 지금 한 번 돌리기
@@ -622,7 +642,7 @@ http.createServer(app).on('error', () => {}).listen(PORT, LISTEN === '0.0.0.0' ?
 startNotifier();
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
-// 🍜 커뮤니티 쉬는 시간 — 1분마다 확인 (주기·시간대·하루 상한은 config.community*)
-setInterval(() => { try { communityTick(); } catch {} }, 60000);
+// 🍜 라운지 자율 대화 — 20초마다 다음 차례 확인 (한 번에 한 명, 알림 있는 직원 먼저)
+setInterval(() => { communityTick().catch(() => {}); }, Number(process.env.GB_LOUNGE_MS || 20000));
 // 반복 지시 — 30초마다 이번 분에 돌릴 예약 확인 (같은 분 두 번 없음)
 setInterval(() => { try { for (const sc of dueSchedules()) runSchedule(sc); } catch {} }, Number(process.env.GB_SCHED_MS || 30000));
