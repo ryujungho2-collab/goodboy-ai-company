@@ -361,6 +361,57 @@
   }
   const scr = (x, y) => [st.view.ox + x * st.view.s, st.view.oy + y * st.view.s];
 
+  // ---------- 🍜 커뮤니티 — 지도 속 라면 포장마차가 곧 커뮤니티. 누르면 지도 위에 창이 뜬다 (위 막대 단추는 없앴다) ----------
+  const HOT = { x: 505, y: 135, w: 175, h: 160, lx: 592, ly: 120 };      // 포장마차 자리(그림 좌표)
+  function hotHit(ev) {
+    const r = $("office-canvas").getBoundingClientRect();
+    const [x0, y0] = scr(HOT.x, HOT.y), w = HOT.w * st.view.s, h = HOT.h * st.view.s;
+    const x = ev.clientX - r.left, y = ev.clientY - r.top;
+    return x >= x0 && x <= x0 + w && y >= y0 && y <= y0 + h;
+  }
+  function drawHot(ctx) {
+    const label = "🍜 " + (I18N.lang === "en" ? "Community" : "커뮤니티");
+    const [x, y0] = scr(HOT.lx, HOT.ly), y = y0 + Math.sin(L.t * 2.2) * 2;
+    ctx.save();
+    if (st.hot) {                                   // 올려 두면 포장마차에 은은한 빛
+      const [bx, by] = scr(HOT.x, HOT.y);
+      ctx.fillStyle = "rgba(255,236,170,.28)"; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(bx, by, HOT.w * st.view.s, HOT.h * st.view.s, 14); ctx.fill(); ctx.stroke();
+    }
+    ctx.font = `800 ${st.hot ? 14 : 13}px ${FONT}`;
+    const w = ctx.measureText(label).width + 22, h = 26;
+    ctx.shadowColor = "rgba(194,80,108,.35)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+    ctx.fillStyle = st.hot ? "#FFE9F0" : "#fff"; ctx.strokeStyle = "#F0849C"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(x - w / 2, y - h, w, h, 13); ctx.fill(); ctx.shadowColor = "transparent"; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - 5, y - 1); ctx.lineTo(x, y + 6); ctx.lineTo(x + 5, y - 1); ctx.fillStyle = st.hot ? "#FFE9F0" : "#fff"; ctx.fill();
+    ctx.fillStyle = "#C2506C"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(label, x, y - h / 2 + 1);
+    ctx.restore();
+  }
+  function openCommunity() {
+    const stage = $("office-stage");
+    let win = $("comm-win");
+    if (!win) {
+      win = document.createElement("section"); win.id = "comm-win"; win.className = "comm-win";
+      win.setAttribute("role", "dialog"); win.setAttribute("aria-label", "🍜 커뮤니티");
+      const head = document.createElement("div"); head.className = "comm-head";
+      const title = document.createElement("span"); title.textContent = "🍜 " + (I18N.lang === "en" ? "Community" : "커뮤니티");
+      const full = document.createElement("a"); full.href = "/community.html"; full.target = "_blank"; full.rel = "noopener"; full.textContent = "↗";
+      full.title = I18N.lang === "en" ? "Open in a new tab" : "새 탭에서 열기";
+      const close = document.createElement("button"); close.type = "button"; close.textContent = "✕";
+      close.setAttribute("aria-label", I18N.lang === "en" ? "Close" : "닫기");
+      close.onclick = closeCommunity;
+      head.append(title, full, close);
+      const fr = document.createElement("iframe"); fr.className = "comm-frame"; fr.title = "커뮤니티";
+      win.append(head, fr); stage.append(win);
+      document.addEventListener("keydown", e => { if (e.key === "Escape" && !win.hidden) closeCommunity(); });
+    }
+    const fr = win.querySelector("iframe");
+    if (!fr.src) fr.src = "/community.html";      // 처음 열 때만 불러온다 — 다시 열면 보던 자리 그대로
+    win.hidden = false;
+  }
+  function closeCommunity() { const w = $("comm-win"); if (w) w.hidden = true; }
+
   function draw() {
     const cv = $("office-canvas"), ctx = cv.getContext("2d"), v = st.view;
     // 바닥(1536×1024 그림을 줄여 그리기)은 비싸다 → 지금 화면 크기·배율로 한 번 그려 두고 매 프레임엔 복사만.
@@ -380,7 +431,13 @@
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(st.bg, 0, 0);
-    if (!st.loaded) return;
+    if (!st.loaded) {                                   // 그림이 다 올 때까지 빈 화면 대신 안내
+      ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+      ctx.font = `700 15px ${FONT}`; ctx.fillStyle = "#C2506C"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(st.failImg ? t("note.img") : "🍜 " + t("note.loading"), cv.width / v.dpr / 2, cv.height / v.dpr / 2);
+      ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+      return;
+    }
     ctx.setTransform(v.s * v.dpr, 0, 0, v.s * v.dpr, v.ox * v.dpr, v.oy * v.dpr);
     ctx.imageSmoothingQuality = "high";
     if (window.GB_FX) GB_FX.drawBack(ctx);        // 흘러가는 구름
@@ -404,6 +461,7 @@
     ctx.globalAlpha = 1;
     nameTags(ctx);
     bubbles(ctx);
+    drawHot(ctx);
     if (window.GB_FX) GB_FX.drawTop(ctx);         // 날아가는 쪽지·바통은 말풍선 위로
     for (const p of L.people.values()) {
       if (p.extra > 0 && p.box) {
@@ -574,8 +632,18 @@
     OfficePanel.onPick((id, keep) => select(id, keep));
     const cv = $("office-canvas");
     if (window.GB_FX) GB_FX.attach(st);           // 카메라 입력·단추 줄
-    cv.addEventListener("click", ev => { if (!window.GB_FX?.wasDrag()) select(hit(ev)); });   // 끌어서 옮긴 건 고르기가 아니다
-    cv.addEventListener("mousemove", ev => { cv.style.cursor = hit(ev) ? "pointer" : window.GB_FX ? GB_FX.cursor() : "default"; });
+    cv.addEventListener("click", ev => {          // 끌어서 옮긴 건 고르기가 아니다
+      if (window.GB_FX?.wasDrag()) return;
+      const who = hit(ev);
+      if (!who && st.loaded && hotHit(ev)) { openCommunity(); return; }     // 사람이 없는 포장마차 자리를 누르면 커뮤니티
+      select(who);
+    });
+    cv.addEventListener("mousemove", ev => {
+      const who = hit(ev);
+      st.hot = !who && st.loaded && hotHit(ev);
+      cv.style.cursor = who || st.hot ? "pointer" : window.GB_FX ? GB_FX.cursor() : "default";
+    });
+    cv.addEventListener("mouseleave", () => { st.hot = false; });
     new ResizeObserver(layout).observe($("office-box"));
     document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
     // 휴대폰에서 아래 메뉴로 스크롤해 사무실이 안 보이면 그리기·읽기를 쉰다 (배터리·CPU)
