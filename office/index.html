@@ -32,17 +32,17 @@
   <aside id="office-side">
     <div id="lim-mini" title="남은 사용 한도 (5시간·주간 중 적은 쪽)"></div>
     <nav id="tabs" role="tablist">
-      <button data-tab="order" class="on">💬 지시</button>
-      <button data-tab="projects">📁 프로젝트</button>
-      <button data-tab="reports">📄 보고서 <i id="rep-badge" hidden></i></button>
-      <button data-tab="papers">📚 연구</button>
-      <button data-tab="tasks">🗂️ 업무</button>
-      <button data-tab="memory">🤝 팀</button>
-      <button data-tab="team">🐾 직원</button>
+      <button role="tab" data-tab="order" class="on" aria-selected="true">💬 지시</button>
+      <button role="tab" data-tab="projects" aria-selected="false">📁 프로젝트</button>
+      <button role="tab" data-tab="reports" aria-selected="false">📄 보고서 <i id="rep-badge" hidden></i></button>
+      <button role="tab" data-tab="papers" aria-selected="false">📚 연구</button>
+      <button role="tab" data-tab="tasks" aria-selected="false">🗂️ 업무</button>
+      <button role="tab" data-tab="memory" aria-selected="false">🤝 팀</button>
+      <button role="tab" data-tab="team" aria-selected="false">🐾 직원</button>
     </nav>
 
     <section class="pane on" data-pane="order">
-      <label class="lbl">어느 프로젝트?</label>
+      <label class="lbl" for="proj-select">어느 프로젝트?</label>
       <div class="row"><select id="proj-select"></select><button class="ghost" id="proj-add-quick" title="프로젝트 추가">＋</button></div>
       <div id="proj-card"></div>
       <label class="lbl">누구에게?</label>
@@ -98,7 +98,7 @@
         <div class="row"><input id="paper-q" placeholder="arXiv 주소·번호, DOI, PDF 주소, 또는 제목·주제"><button type="button" class="ghost sm" id="paper-pdf-btn">📄 PDF</button></div>
         <input type="file" id="paper-pdf" accept="application/pdf" hidden>
         <div id="paper-file" class="hint"></div>
-        <label class="lbl">구현할 프로젝트 <small>(비우면 읽고 정리만)</small></label>
+        <label class="lbl" for="paper-proj">구현할 프로젝트 <small>(비우면 읽고 정리만)</small></label>
         <select id="paper-proj"></select>
         <label class="lbl">무엇을 구현할까?</label>
         <textarea id="paper-goal" rows="3" placeholder="예: 이 논문의 attention 방식을 우리 모델에 넣고, 논문 표 2 결과를 재현해 줘"></textarea>
@@ -149,6 +149,8 @@
     <section class="pane" data-pane="team">
       <h2>📊 성적표 <small>모델·역할을 데이터로 고르기</small></h2>
       <div id="scorecard"></div>
+      <h2>🧬 교배실 <small>성적 좋은 직원끼리 → 더 나은 아기 직원</small></h2>
+      <div id="breeding"></div>
       <h2>🪙 토큰 사용 <small id="tok-sum"></small></h2>
       <div class="seg" id="tok-days"><button data-d="1">오늘</button><button data-d="7" class="on">7일</button><button data-d="30">30일</button><button data-d="3650">전체</button></div>
       <div class="tok-legend"><span><i class="sw u"></i>캐시 안 된 입력 (한도를 많이 씀)</span><span><i class="sw c"></i>캐시된 입력</span></div>
@@ -247,12 +249,13 @@
   <p id="pd-meta"></p>
   <div id="pd-scroll"><div id="pd-notes"></div><div id="pd-thread"></div></div>
   <form id="pd-ask" class="row"><input id="pd-q" placeholder="💬 쿠리만쥬에게 이 논문에 대해 물어보기 (예: 식 3 이 무슨 뜻이야?)"><button class="ghost">질문</button></form>
-  <div id="pd-impl" class="row"><select id="pd-proj"></select><input id="pd-goal" placeholder="무엇을 구현할지"><button type="button" class="primary" id="pd-go">구현 시작</button></div>
+  <div id="pd-impl" class="row"><select id="pd-proj" aria-label="구현할 프로젝트"></select><input id="pd-goal" placeholder="무엇을 구현할지"><button type="button" class="primary" id="pd-go">구현 시작</button></div>
 </dialog>
 <script src="live.js"></script>
 <script src="voice.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="company-panel.js"></script>
 <script src="papers-panel.js"></script>
+<script src="breeding-panel.js"></script>
 </body>
 </html>

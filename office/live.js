@@ -8,10 +8,15 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const NAMES = { boss: "사장님", chiikawa: "치이카와", hachiware: "하치와레", usagi: "우사기", shisa: "시사", momonga: "모몽가", kurimanju: "쿠리만쥬", rakko: "랏코", kongi: "콩이", pago: "파고" };
   const COLORS = { boss: "#C2506C", chiikawa: "#f0849c", hachiware: "#5b8def", usagi: "#f2a93b", shisa: "#e8973a", momonga: "#a77bd8", kurimanju: "#a8673a", rakko: "#2fa58a", kongi: "#7cb342", pago: "#8d6e52" };
+  // 교배로 태어난 직원은 서버 명단에서 이름·색을 받아 온다
+  const learn = () => fetch("/api/office").then((r) => r.json()).then((o) => { let n = 0; for (const p of o.people || []) if (NAMES[p.id] !== p.name) { NAMES[p.id] = p.name; COLORS[p.id] = p.color; n++; } if (n && typeof redraw === "function") redraw(); }).catch(() => {});
+  setTimeout(learn, 500); setInterval(learn, 60000);
   const ICON = { tool: "⚙️", cmd: "🔧", file: "✏️", say: "💬", start: "🚀", report: "📄", error: "⛔", assign: "📌", meet: "🗣️", meeting: "🛋️",
     dm: "✉️", ask: "❓", answer: "💡", handoff: "📦", community: "🍜", request: "📣", usage: "🪙", cancel: "✋", project: "📁" };
   const KICON = { read: "📖", edit: "✏️", write: "📝", bash: "🔧", grep: "🔍", glob: "🔍", search: "🌐", fetch: "🌐" };
-  const st = { who: null, open: localStorage.getItem("gb.live") !== "0", lines: [], max: 300 };
+  // 좁은 화면(휴대폰·세로 태블릿)에서는 로그 창이 사무실 지도 절반을 덮으니, 직접 펴 둔 적이 없으면 접어서 시작한다
+  const saved = localStorage.getItem("gb.live");
+  const st = { who: null, open: saved == null ? !window.matchMedia("(max-width: 899px)").matches : saved !== "0", lines: [], max: 300 };
 
   // ---------- 창 ----------
   const box = $("office-stage"); if (!box) return;
@@ -21,9 +26,10 @@
   const fold = el("button", "live-fold", "–"); fold.type = "button"; fold.title = "접기/펴기";
   const list = el("ol", "live-list"); list.setAttribute("aria-live", "off");
   head.append(dot, title, who, clear, fold); win.append(head, list); box.append(win);
-  const setOpen = (v) => { st.open = v; win.classList.toggle("closed", !v); fold.textContent = v ? "–" : "▢"; localStorage.setItem("gb.live", v ? "1" : "0"); };
+  fold.setAttribute("aria-label", "로그 창 접기/펴기"); clear.setAttribute("aria-label", "전체 보기");
+  const setOpen = (v, save) => { st.open = v; win.classList.toggle("closed", !v); fold.textContent = v ? "–" : "▢"; fold.setAttribute("aria-expanded", v ? "true" : "false"); if (save !== false) localStorage.setItem("gb.live", v ? "1" : "0"); };
   fold.onclick = () => setOpen(!st.open); head.ondblclick = () => setOpen(!st.open);
-  setOpen(st.open);
+  setOpen(st.open, false);
   const setWho = (id) => { st.who = id; who.textContent = id ? `· ${NAMES[id] || id}` : "· 모두"; clear.hidden = !id; redraw(); };
   clear.onclick = () => setWho(null);
   window.addEventListener("gb:pick", (e) => setWho(e.detail?.id || null));

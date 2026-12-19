@@ -51,7 +51,7 @@
 
   // ---------- 탭 ----------
   function tab(name) {
-    document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+    document.querySelectorAll("#tabs button").forEach((b) => { const on = b.dataset.tab === name; b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false"); });
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.dataset.pane === name));
     store.set("gb.tab", name);
     if (name === "projects") loadDiscover();
@@ -73,8 +73,11 @@
         const row = el("div", "lm");
         row.append(el("span", "lm-l", name));
         const track = el("span", "lm-track"), fill = el("i"); fill.style.width = (w?.left ?? 0) + "%"; fill.style.background = tone(w?.left); track.append(fill);
-        row.append(track, el("span", "lm-v", w?.left == null ? "?" : `${w.left}%`));
-        row.append(el("small", "lm-r", w?.resetsAt ? `${w.count ? w.count + " · " : ""}${untilReset(w.resetsAt)}` : "기록 없음"));
+        // 남은 %를 모르는 창(예: Gemini 는 쓴 횟수만 셈)은 "?" 대신 "—" 로, 줄이 잘리면 마우스를 올려 전체를 본다
+        const lv = el("span", "lm-v", w?.left == null ? (w?.count ? "—" : "?") : `${w.left}%`); if (w?.left == null && w?.count) lv.title = "남은 비율은 알 수 없어요 (쓴 횟수만 셈)";
+        row.append(track, lv);
+        const rt = w?.resetsAt ? `${w.count ? w.count + " · " : ""}${untilReset(w.resetsAt)}` : "기록 없음";
+        const rs = el("small", "lm-r", rt); rs.title = rt; row.append(rs);
         card.append(row);
       }
       return card;
