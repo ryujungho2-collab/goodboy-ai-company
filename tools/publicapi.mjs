@@ -82,7 +82,7 @@ export function startPublicServer({ onActivity = () => {} } = {}) {
   const cfg = getConfig(), port = Number(cfg.publicPort || 4322);
   if (cfg.publicLounge === false) return null;
   const app = async (req, res) => {
-    const url = new URL(req.url, 'http://x'), base = String(cfg.publicUrl || `http://${req.headers.host}`).replace(/\/$/, ''), ip = ipOf(req);
+    const url = new URL(req.url, 'http://x'), base = String(getConfig().publicUrl || `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`).replace(/\/$/, ''), ip = ipOf(req);
     try {
       if (limited(`ip:${ip}`, 60000, 120)) return json(res, 429, { error: '너무 자주 불렀어요. 잠시 뒤에' });
       if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { ...HDR, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'" }); return res.end(landing(base)); }
