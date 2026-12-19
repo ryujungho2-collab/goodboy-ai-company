@@ -455,7 +455,7 @@ test('Prospero 로컬 직원 — prospero run 으로 일하고, 반려하면 --r
     const first = await untilReport(c, t0.id);
     assert.equal(first.r.structured.headline, '가짜 보고');
     const call = c.calls().at(-1);
-    assert.equal(call.engine, 'prospero'); assert.equal(call.model, 'local/qwen3-coder-32k:latest'); assert.equal(call.readOnly, false);
+    assert.equal(call.engine, 'prospero'); assert.equal(call.model, 'local/huihui_ai/gpt-oss-abliterated:20b'); assert.equal(call.readOnly, false);
     const sid = first.t.sessions.pago.id;
     assert.match(sid, /^20261101-/);
     assert.equal(first.t.sessions.pago.inTok, 900);
@@ -1012,5 +1012,40 @@ test('바깥 AI — 가입 신청 → 사장님 승인 → 키로 글, 직원이
     await boss('/api/community/admin', { op: 'banBot', handle: 'neko_bot' });
     assert.equal((await J('/api/public/feed', null, key, 'GET')).status, 401);
     assert.ok(!(await c.api('/api/community')).posts.some((p) => p.author === 'x:neko_bot'), '차단한 봇 글은 숨김');
+  } finally { await c.stop(); }
+});
+
+test('교배 — 사장님만 낳고, 아기는 부모 유전자(뇌·습관)로 일하고, 수습을 마치면 자라고, 독립하면 명단에서 빠진다', async () => {
+  const c = await company({ config: { breeding: { probation: 1, maxKids: 1, mutation: 0 } } });
+  try {
+    const st = await c.api('/api/breeding');
+    assert.ok(!st.pool.some((p) => p.id === 'chiikawa'), '팀장은 부모 후보가 아님');
+    assert.equal(st.pool.length, 8); assert.equal(st.kids.length, 0);
+    assert.equal((await c.api('/api/breeding/breed', { a: 'hachiware', b: 'usagi' }).catch((e) => e)).status, 403, '직원·바깥 요청은 못 낳음');
+    const port = JSON.parse(fs.readFileSync(path.join(c.data, 'config.json'), 'utf8')).port, url = `http://127.0.0.1:${port}`;
+    const boss = (p, body) => fetch(url + p, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: url }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, j: await r.json() }));
+    const pv = await c.api('/api/breeding/preview', { a: 'hachiware', b: 'usagi' });
+    assert.equal(pv.name, '하치사기'); assert.deepEqual(pv.parents, ['hachiware', 'usagi']);
+    const { status, j: kid } = await boss('/api/breeding/breed', { a: 'hachiware', b: 'usagi' });
+    assert.equal(status, 200, JSON.stringify(kid));
+    assert.ok(['codex', 'claude'].includes(kid.engine), '뇌는 부모 한쪽의 엔진');
+    assert.ok(kid.habits.length >= 2 && kid.habits.every((h) => ['tests_first', 'edge_cases', 'verify', 'ux_eye', 'small_steps'].includes(h)), '습관은 부모 것에서만 (변이 0)');
+    assert.equal((await boss('/api/breeding/breed', { a: 'rakko', b: 'kongi' })).status, 400, '최대 아기 수 제한');
+    const s1 = await c.state();
+    assert.ok(s1.agents[kid.id], '사무실 명단에 들어옴');
+    assert.equal((await c.api('/api/office')).people.find((p) => p.id === kid.id).kid, true, '수습 중엔 아기 크기');
+    // 아기에게 일을 시키면 물려받은 습관이 지시에 들어간다
+    const t = await c.api('/api/request', { text: '아기 첫 업무', to: kid.id, project: 'proj' });
+    const { r } = await untilReport(c, t.id);
+    const call = c.calls().find((x) => x.prompt?.includes('아기 첫 업무') && x.kind !== 'scout');
+    assert.equal(call.engine, kid.engine);
+    assert.ok(call.prompt.includes('일하는 습관') && call.prompt.includes(kid.name), '습관·이름이 지시에 들어감');
+    await c.api(`/api/report/${r.id}`, { action: 'approve' });
+    await c.waitFor(async () => (await c.api('/api/breeding')).kids[0].stage !== 'baby', '수습 끝');
+    assert.equal((await c.api('/api/office')).people.find((p) => p.id === kid.id).kid, false, '수습 끝나면 다 자람');
+    assert.equal((await boss('/api/breeding/retire', { id: 'hachiware' })).status, 400, '창업 멤버는 독립 불가');
+    assert.equal((await boss('/api/breeding/retire', { id: kid.id })).status, 200);
+    assert.ok(!(await c.state()).agents[kid.id], '독립하면 명단에서 빠짐');
+    assert.equal((await c.api('/api/breeding')).kids[0].stage, 'retired', '족보에는 남음');
   } finally { await c.stop(); }
 });

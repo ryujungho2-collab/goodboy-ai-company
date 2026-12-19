@@ -473,7 +473,7 @@ ul.brief.mem li.empty { color: #a49d97; border: 0; }
 
 /* 🖥 라이브 창 (live.js) */
 #office-stage { position: relative; }
-.live-win { position: absolute; right: 12px; bottom: 12px; z-index: 3; width: min(420px, 46%); max-height: 46%; display: flex; flex-direction: column;
+.live-win { position: absolute; right: 12px; bottom: 12px; z-index: 3; width: min(420px, 46%); max-height: min(46%, 250px); display: flex; flex-direction: column;
   background: rgba(30, 26, 34, .88); color: #eee; border-radius: 12px; box-shadow: 0 6px 22px rgba(0, 0, 0, .25); backdrop-filter: blur(6px);
   font: 11.5px/1.45 ui-monospace, "Cascadia Code", Consolas, "Malgun Gothic", monospace; overflow: hidden; transition: box-shadow .3s; }
 .live-win.pulse { box-shadow: 0 6px 22px rgba(0, 0, 0, .25), 0 0 0 2px rgba(240, 132, 156, .55); }
@@ -490,6 +490,18 @@ ul.brief.mem li.empty { color: #a49d97; border: 0; }
 @keyframes livein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (max-width: 899px) { .live-win { width: calc(100% - 16px); right: 8px; bottom: 44px; max-height: 38%; } }
 @media (prefers-reduced-motion: reduce) { .live-l { animation: none; } }
+
+/* 🍜 커뮤니티 — 마을 지도의 라멘 포장마차를 누르면 지도 위에 창이 뜬다 (office-view.js) */
+.comm-win { position: absolute; inset: 14px; z-index: 6; display: flex; flex-direction: column; background: #fff; border-radius: 16px; overflow: hidden;
+  border: 2px solid #F6C9D6; box-shadow: 0 14px 44px rgba(60, 30, 40, .35); animation: commin .22s ease; }
+.comm-win[hidden] { display: none; }
+.comm-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; background: #FFF0F5; border-bottom: 1px solid #F6C9D6; font-weight: 700; font-size: 13px; color: #C2506C; }
+.comm-head span { flex: 1; }
+.comm-head a, .comm-head button { background: #fff; border: 1px solid #F6C9D6; border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; color: #C2506C; cursor: pointer; text-decoration: none; }
+.comm-head a:hover, .comm-head button:hover { background: #FFE9F0; }
+.comm-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+@keyframes commin { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .comm-win { animation: none; } }
 
 /* 🎙️ 음성 지시 (voice.js) */
 #btn-voice.rec { background: #FFE9F0; border-color: #F0849C; color: #C2506C; animation: recpulse 1.2s ease-in-out infinite; }
@@ -520,3 +532,39 @@ details.sched summary { cursor: pointer; font-weight: 700; color: #5A3E48; }
 /* 🍜 커뮤니티 들어가기 */
 #community-link { margin-left: auto; margin-right: 8px; padding: 4px 12px; border-radius: 999px; background: #fff; border: 1px solid #F6C9D6; color: #C2506C; font-weight: 700; font-size: 13px; text-decoration: none; white-space: nowrap; }
 #community-link:hover { background: #FFE9F0; }
+/* 🧬 교배실 */
+#breeding .br-rank { display: grid; gap: 3px; background: #fff; border: 1px solid #e6e1db; border-radius: 10px; padding: 8px 10px; }
+#breeding .br-row { display: grid; grid-template-columns: 9.5em 1fr 2.2em 4.2em; align-items: center; gap: 8px; font-size: 12px; }
+#breeding .br-name { display: flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+#breeding .br-gen { font-weight: 500; color: #8a6fd0; font-size: 10px; }
+#breeding .br-bar { height: 7px; background: #f1ece6; border-radius: 99px; overflow: hidden; }
+#breeding .br-bar i { display: block; height: 100%; border-radius: 99px; opacity: .85; }
+#breeding .br-score { text-align: right; font-variant-numeric: tabular-nums; }
+#breeding .br-conf { color: #a29b94; font-size: 10.5px; text-align: right; }
+#breeding .br-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 6px; }
+#breeding .br-pick select { flex: 1 1 9em; min-width: 0; padding: 5px 6px; border: 1px solid #e0d9d1; border-radius: 8px; background: #fff; font: inherit; font-size: 12px; }
+#breeding .br-x { font-weight: 700; color: #c28; }
+#breeding .br-go { background: #f0849c; color: #fff; border: 0; }
+#breeding .br-go:disabled { opacity: .45; }
+#breeding .br-msg { font-size: 12px; color: #2f7d55; margin: 4px 0; }
+#breeding .br-msg.bad { color: #c0392b; }
+#breeding .br-h { font-size: 12.5px; margin: 12px 0 6px; color: #6d655e; }
+#breeding .br-kid { background: #fff; border: 1px solid #e6e1db; border-radius: 12px; padding: 9px 11px; margin: 6px 0; font-size: 12px; }
+#breeding .br-kid.preview { border-style: dashed; background: #fbf9ff; border-color: #c9b8f0; }
+#breeding .br-kid.s-cull { border-color: #f0b8a8; background: #fff7f4; }
+#breeding .br-kid.s-retired { opacity: .65; }
+#breeding .br-kid header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#breeding .br-kid header b { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+#breeding .br-kid header small { color: #9a948e; }
+#breeding .br-stage { margin-left: auto; font-size: 11px; background: #f6f2ec; border-radius: 99px; padding: 2px 8px; }
+#breeding .br-line { margin: 5px 0 0; color: #5f5852; }
+#breeding .br-mut { margin: 5px 0 0; color: #8a6fd0; }
+#breeding .br-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+#breeding .br-chip { font-size: 10.5px; background: #eef6f1; color: #2f6b4b; border-radius: 6px; padding: 2px 6px; }
+#breeding .br-kid button { margin-top: 7px; }
+#breeding details { margin-top: 8px; font-size: 12px; }
+#breeding details summary { cursor: pointer; color: #6d655e; }
+#breeding .br-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 6px 10px; margin-top: 8px; align-items: end; }
+#breeding .br-form label { display: grid; gap: 3px; color: #7a736c; font-size: 11px; }
+#breeding .br-form .br-auto { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; color: #4d4640; font-size: 12px; }
+#breeding .br-form input[type=number] { padding: 4px 6px; border: 1px solid #e0d9d1; border-radius: 7px; font: inherit; }

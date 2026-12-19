@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { DATA, ROSTER, VOICE, nameOf, getConfig, getTasks, getAgents, setAgent, logEvent } from './lib.mjs';
+import { DATA, ROSTER, VOICE, nameOf, getConfig, getTasks, getAgents, setAgent, logEvent, localChat } from './lib.mjs';
 import { addPost, addComment, react, likeComment, setStatus, feedText, inboxFor, profiles, BOARDS, EMOJIS, mutedUntil } from './community.mjs';
 
 const me = process.argv[2], why = process.argv[3] || '';
@@ -44,13 +44,8 @@ ${feedText(8)}
 const asJson = (t) => { const s = String(t || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```(?:json)?/g, ''); const i = s.indexOf('{'), j = s.lastIndexOf('}'); if (i < 0 || j <= i) return null; try { return JSON.parse(s.slice(i, j + 1)); } catch { return null; } };
 async function local() {
   if (cfg.communityLocal === false) return null;
-  const url = cfg.prosperoUrl || 'http://localhost:11434/v1/', model = cfg.communityModel || 'qwen3:14b';
-  try {
-    const res = await fetch(new URL('chat/completions', url.endsWith('/') ? url : url + '/'), { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(240000),
-      body: JSON.stringify({ model, temperature: 0.95, messages: [{ role: 'user', content: prompt + (/qwen3/i.test(model) ? '\n/no_think' : '') }] }) });
-    if (!res.ok) return null;
-    const j = await res.json(); return { text: j.choices?.[0]?.message?.content || '', via: `로컬 ${model}`, usage: null };
-  } catch { return null; }
+  const r = await localChat({ prompt, temperature: 0.95 });
+  return r ? { text: r.text, via: `로컬 ${r.model}`, usage: null } : null;
 }
 function cloud() {
   if (process.env.GB_LOUNGE_CLOUD !== '1' || cfg.communityCloud === false) return Promise.resolve(null);

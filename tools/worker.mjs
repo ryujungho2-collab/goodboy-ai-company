@@ -335,7 +335,7 @@ const outEngines = () => exhaustedEngines(Number(getConfig().limitFloor ?? 5));
 const outWhy = (id, out = outEngines()) => out[engineKey(ROSTER[id]?.engine)] || null;
 const SUBSTITUTE = { hachiware: ['usagi', 'kongi', 'pago'], usagi: ['hachiware', 'kongi', 'pago'], shisa: ['usagi', 'pago'], momonga: ['kurimanju', 'kongi', 'pago'],
   kurimanju: ['momonga', 'pago'], kongi: ['pago', 'usagi'], rakko: ['pago'], pago: ['kongi'], chiikawa: [] };
-const substituteFor = (id, out = outEngines()) => (SUBSTITUTE[id] || []).find((x) => ROSTER[x] && !outWhy(x, out)) || null;
+const substituteFor = (id, out = outEngines()) => (SUBSTITUTE[id] || ROSTER[id]?.subs || []).find((x) => ROSTER[x] && !outWhy(x, out)) || null;
 
 function planPrompt(tr = null) {
   const out = outEngines();
@@ -382,7 +382,7 @@ function prosperoBin() {
 function prosperoIni() {
   const cfg = getConfig(), f = path.join(DATA, 'prospero.ini');
   const text = [`; Good Boy 가 자동으로 만드는 파일 — 고치려면 company/config.json 의 prospero* 값을 바꾸세요`,
-    `model = local/${ROSTER.pago?.model || 'qwen3-coder-32k:latest'}`,
+    `model = local/${ROSTER.pago?.model || 'huihui_ai/gpt-oss-abliterated:20b'}`,
     '[endpoint local]', `url = ${PROSPERO_URL()}`,
     '[role readonly]', 'prompt = 이번 일은 읽기 전용이다. 파일을 고치지 말고 읽고 분석만 해.', 'tools = read grep glob',
     '[tools]', `turn_budget = ${Number(cfg.prosperoTurnBudget || 300)}`,       // never wait forever — 한 턴의 도구 호출 수 상한 (넘으면 exit 3)

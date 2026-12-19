@@ -45,7 +45,7 @@ export const ROSTER = {
                model: 'claude-haiku-5-5', effort: 'low', tuneWhy: '자잘한 일만 맡아 가장 가벼운 Haiku 5.5 · 낮음 — 토큰 절약 담당',
                brief: '막내 잡무 담당. 오타·문구·설정값·작은 버그·짧은 문서처럼 한두 파일로 끝나는 자잘한 일을 빠르게 처리한다. 설계나 여러 파일에 걸친 큰 일은 맡지 않는다.' },
   pago:      { name: '파고',     species: 'pago',      role: '로컬 일꾼 · Prospero', engine: 'prospero',  color: '#8d6e52',
-               model: 'qwen3-coder-32k:latest', tuneWhy: '내 PC 의 로컬 모델(Ollama)로 돌아 토큰·한도 걱정 없음 — 반복 작업과 한도 바닥난 직원의 대타',
+               model: 'huihui_ai/gpt-oss-abliterated:20b', tuneWhy: '내 PC 의 로컬 모델(Ollama · 무검열 gpt-oss 20B, 13.8GB 라 RTX 16GB 에 통째로)로 돌아 토큰·한도 걱정 없음 — 반복 작업과 한도 바닥난 직원의 대타',
                brief: '로컬 일꾼. 내 컴퓨터의 로컬 모델로 일해서 토큰·사용 한도가 들지 않는다. 반복적인 수정, 간단한 구현, 코드 읽기·정리, 한도가 바닥난 직원의 대타를 맡는다. 아주 어려운 설계·디버깅은 맡기지 않는다.' },
 };
 // 말투 — 일할 때(보고서·진행 메시지)도 캐릭터답게. 단, 내용은 또렷하게.
@@ -69,6 +69,23 @@ export const VOICE = {
   pago: { guide: '묵묵하고 우직한 말투. 짧게 "음.", "파 볼게.", "다 팠다." 처럼 말한다. 사장님께는 "~했습니다" 존댓말. 보고는 사실만 담백하게.',
     msg: { request: '음. 파 볼게요.', start: '{t}… 파 들어갑니다.', report: '사장님, 다 팠습니다. 보고서입니다.', approve: '음. 고맙습니다.', reject: '다시 파 보겠습니다.', blocked: '막혔습니다. 보고서 보세요.', assign: '{n}, {t} 부탁해.', project: '{p}. 어디부터 팔까.' } },
 };
+// 🧬 교배로 태어난 직원 — company/offspring.json (tools/breeding.mjs 가 만든다). 창업 멤버는 절대 덮어쓰지 않는다.
+//  서버·워커·라운지 모두 이 파일을 불러와 명단에 합치므로, 태어난 직원은 사무실·업무 배정·라운지에 바로 들어온다.
+export const FOUNDERS = Object.freeze(Object.keys(ROSTER));
+export const OFFSPRING_FILE = path.join(DATA, 'offspring.json');
+export function adoptOffspring() {
+  let doc = {}; try { doc = JSON.parse(fs.readFileSync(OFFSPRING_FILE, 'utf8')); } catch {}
+  for (const k of doc.kids || []) {
+    if (!/^[a-z]{2,24}$/.test(k.id || '') || FOUNDERS.includes(k.id)) continue;
+    if (k.retired) { delete ROSTER[k.id]; delete VOICE[k.id]; continue; }
+    ROSTER[k.id] = { name: k.name, species: k.species, role: k.role, engine: k.engine, color: k.color, model: k.model || undefined, effort: k.effort || undefined,
+      tuneWhy: `🧬 ${k.gen}세대 — 뇌는 ${k.brainFrom} 쪽을 물려받음`, brief: k.brief, web: !!k.web, readOnly: !!k.readOnly, home: k.home || undefined,
+      born: k.born, gen: k.gen, parents: k.parents, habits: k.habits, skills: k.skills, subs: k.subs || k.parents };
+    VOICE[k.id] = k.voice;
+  }
+  return doc;
+}
+adoptOffspring();
 export function voiceMsg(id, kind, vars = {}) {
   const tpl = VOICE[id]?.msg?.[kind] || '';
   return tpl.replace(/\{(\w)\}/g, (_, k) => ({ t: vars.title, n: vars.name, p: vars.project }[k] ?? ''));
@@ -399,6 +416,33 @@ export function updatePaper(id, patch) {
   });
 }
 
+// ---------- 로컬 모델 한 번 묻기 (라운지·AI 면접관) ----------
+// 기본 모델 — 무검열(abliterated) Gemma 4 12B: 7.4GB 라 RTX 16GB 에 통째로 올라간다
+export const LOCAL_CHAT_MODEL = 'huihui_ai/gemma-4-abliterated:12b';
+// Ollama 기본 API(/api/chat)로 묻는다: 짧은 컨텍스트(8K)·CPU 스레드 상한·2분 뒤 내리기·생각 끄기 — GPU 를 못 쓸 때도 PC 를 다 잡아먹지 않게.
+// Ollama 가 아닌 OpenAI 호환 서버면 /chat/completions 로 한 번 더 시도한다.
+export async function localChat({ prompt, model, temperature = 0.8, timeout = 240000 }) {
+  const cfg = getConfig(), url = cfg.prosperoUrl || 'http://localhost:11434/v1/';
+  model = model || cfg.communityModel || LOCAL_CHAT_MODEL;
+  const base = url.replace(/\/v1\/?$/, '/').replace(/\/?$/, '/');
+  const opts = { temperature, num_ctx: Number(cfg.localCtx) || 8192, num_thread: Number(cfg.localThreads) || 4 };
+  const strip = (t) => String(t || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  for (const think of [false, undefined]) {
+    try {
+      const res = await fetch(new URL('api/chat', base), { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
+        body: JSON.stringify({ model, stream: false, keep_alive: cfg.localKeepAlive || '2m', ...(think === false ? { think: false } : {}), options: opts, messages: [{ role: 'user', content: prompt }] }) });
+      if (res.ok) { const j = await res.json(); return { text: strip(j.message?.content), model }; }
+      if (res.status === 404) break;            // Ollama 가 아님 → OpenAI 호환으로
+      if (res.status !== 400) return null;      // 400 = 이 모델은 think 옵션을 모름 → 빼고 한 번 더
+    } catch { return null; }
+  }
+  try {
+    const res = await fetch(new URL('chat/completions', url.endsWith('/') ? url : url + '/'), { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
+      body: JSON.stringify({ model, temperature, messages: [{ role: 'user', content: prompt }] }) });
+    if (!res.ok) return null;
+    const j = await res.json(); return { text: strip(j.choices?.[0]?.message?.content), model };
+  } catch { return null; }
+}
 export function getConfig() { return readJSON(FILES.config, { companyName: 'Good Boy', port: 4321 }); }
 export function saveConfig(cfg) { withLock(() => writeJSON(FILES.config, cfg)); }
 // 직원별 모델·추론 정도 — 비우면 각 CLI 기본값. Windows 에서는 shell 로 실행하므로 안전한 글자만 허용한다.

@@ -20,6 +20,7 @@ import { handleStream } from './stream.mjs';
 import { BOARDS, SPACES, EMOJIS, addPost, addComment, react, likeComment, feed as communityFeed, counts as communityCounts, profiles as communityProfiles, inboxFor, admin as communityAdmin, mutedUntil,
   saveMedia, mediaInfo, mediaFile, pendingMedia, listBots } from './community.mjs';
 import { startPublicServer } from './publicapi.mjs';
+import { status as breedStatus, breed, retire as retireKid, evolve, crossover, babies } from './breeding.mjs';
 import { getSchedules, saveSchedule, removeSchedule, dueSchedules, nextRun } from './schedule.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
@@ -62,6 +63,7 @@ function actOf(e) {
 
 function officeSnapshot() {
   const agents = getAgents(), events = getEvents(400), reports = getReports(), limits = allLimits();
+  let baby = new Set(); try { baby = babies(); } catch {}
   const people = Object.values(agents).map((a) => {
     const mine = events.filter((e) => e.agent === a.id);
     const pending = reports.filter((r) => r.from === a.id && r.status === 'submitted');
@@ -73,7 +75,7 @@ function officeSnapshot() {
     return {
       id: a.id, name: a.name, path: a.role, species: a.species, color: a.color, status,
       pending: pending.length, ask: pending.length ? cut(`📄 보고서: ${pending.at(-1).title}`, 80) : '',
-      sessions: 1, source: 'hook', commits: null, kid: false, home: ROSTER[a.id].home || null,
+      sessions: 1, source: 'hook', commits: null, kid: baby.has(a.id), home: ROSTER[a.id].home || null,
       subs: [], subCount: 0,
       doing: (busy || meeting) && a.message && fresh ? { k: 'text', a: cut(a.message, meeting ? 90 : 60) } : busy && last ? actOf(last) : null,
       log: mine.slice(-8).map((e) => ({ at: e.ts, ...actOf(e) })),
@@ -411,6 +413,28 @@ const app = async (req, res) => {
       setAgent(nm[1], { notes });
       return send(res, 200, { notes });
     }
+    // ---------- 🧬 교배실 — 낳기·독립·설정은 사장님 PC 화면에서만 ----------
+    if (req.method === 'GET' && url.pathname === '/api/breeding') return send(res, 200, { ...breedStatus(), admin: isBossBrowser(req) });
+    const brm = url.pathname.match(/^\/api\/breeding\/(preview|breed|retire|settings)$/);
+    if (req.method === 'POST' && brm) {
+      const b = await body(req);
+      try {
+        if (brm[1] === 'preview') return send(res, 200, crossover(String(b.a || ''), String(b.b || ''), { rng: Math.random }));
+        if (!isBossBrowser(req)) return send(res, 403, { error: '교배실은 사장님이 사무실 PC 화면에서만 다룰 수 있어요' });
+        if (brm[1] === 'breed') {
+          const kid = breed({ a: b.a || null, b: b.b || null });
+          if (getConfig().community !== false) startBreak(kid.id, '방금 태어난 아기 직원이에요 — 라운지에 첫인사를 올려요 (부모 이야기, 물려받은 습관)');
+          return send(res, 200, kid);
+        }
+        if (brm[1] === 'retire') return send(res, 200, retireKid(String(b.id || ''), String(b.why || '사장님 결정').slice(0, 80)));
+        const cfg = getConfig(), cur = cfg.breeding || {};
+        const next = { ...cur };
+        if (typeof b.auto === 'boolean') next.auto = b.auto;
+        for (const k of ['maxKids', 'mutation', 'probation', 'every', 'cullGap']) if (b[k] !== undefined && Number.isFinite(Number(b[k]))) next[k] = Number(b[k]);
+        saveConfig({ ...cfg, breeding: next });
+        return send(res, 200, breedStatus().settings);
+      } catch (e) { return send(res, 400, { error: e.message }); }
+    }
     const mm = url.pathname.match(/^\/api\/agent\/([a-z]+)\/settings$/);
     if (req.method === 'POST' && mm) {
       if (!ROSTER[mm[1]]) return send(res, 404, { error: '직원 없음' });
@@ -673,6 +697,8 @@ if (!process.env.GB_NO_PUBLIC) startPublicServer({ onActivity: (a) => {
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
 // 🍜 라운지 자율 대화 — 20초마다 다음 차례 확인 (한 번에 한 명, 알림 있는 직원 먼저)
+// 🧬 자동 진화 — config.breeding.auto 일 때만 (도태 → 낳기)
+setInterval(() => { try { const r = evolve(); if (r.born && getConfig().community !== false) startBreak(r.born.id, '방금 태어난 아기 직원이에요 — 라운지에 첫인사를 올려요'); } catch {} }, Number(process.env.GB_BREED_MS || 300000));
 setInterval(() => { communityTick().catch(() => {}); }, Number(process.env.GB_LOUNGE_MS || 20000));
 // 반복 지시 — 30초마다 이번 분에 돌릴 예약 확인 (같은 분 두 번 없음)
 setInterval(() => { try { for (const sc of dueSchedules()) runSchedule(sc); } catch {} }, Number(process.env.GB_SCHED_MS || 30000));
