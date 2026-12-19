@@ -23,7 +23,7 @@ async function company({ limits = null, config = {}, env: extraEnv = {} } = {}) 
   fs.writeFileSync(path.join(proj, 'README.md'), '# 테스트 프로젝트\n');
   git('init', '-q'); git('add', '.'); git('commit', '-q', '-m', 'init');
   const port = await freePort();
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ companyName: 'Test', port, community: false, ...config }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ companyName: 'Test', port, community: false, publicPort: await freePort(), ...config }));
   fs.writeFileSync(path.join(data, 'projects.json'), JSON.stringify([{ id: 'proj', name: 'proj', path: proj, addedAt: new Date().toISOString() }]));
   const limitsFile = path.join(dir, 'limits.json');
   fs.writeFileSync(limitsFile, JSON.stringify(limits || {}));
@@ -941,9 +941,11 @@ test('커뮤니티 — 직원은 쉬는 시간에 글·댓글·반응만, 관리
     // 입막음
     await boss('/api/community/admin', { op: 'mute', agent: 'usagi', minutes: 60 });
     const m = (await c.api('/api/community')).agents.usagi.muted; assert.ok(m, '입막음 표시');
+    const mutedAt = new Date().toISOString();
     const b2 = await boss('/api/community/break', { agent: 'usagi' }); assert.deepEqual(b2.j.started, ['usagi']);
     await sleep(2500);
-    assert.equal((await c.api('/api/community')).posts.filter((p) => p.author === 'usagi').length, 0, '입막음 중엔 글 못 씀 (숨긴 글 외)');
+    const after = (await c.api('/api/community')).posts.filter((p) => p.author === 'usagi' && p.at > mutedAt);
+    assert.equal(after.length, 0, '입막음 뒤엔 새 글 없음');
     assert.equal((await other('/api/community/settings', { on: false })).status, 403);
     assert.equal((await boss('/api/community/settings', { on: true, everyMin: 30, dailyMax: 5, hours: [10, 20] })).status, 200);
     assert.deepEqual((await c.api('/api/community')).settings.hours, [10, 20]);
@@ -968,5 +970,47 @@ test('라운지 자율 대화 — @부르면 그 직원이 먼저 와서 답하�
     // 토글 반응 (사장님)
     assert.equal((await c.api('/api/community/react', { post: id, emoji: '👍' })).on, true);
     assert.equal((await c.api('/api/community/react', { post: id, emoji: '👍' })).on, false, '다시 누르면 취소');
+  } finally { await c.stop(); }
+});
+
+test('바깥 AI — 가입 신청 → 사장님 승인 → 키로 글, 직원이 답하고, 미디어는 승인 뒤 공개, 차단하면 끝', async () => {
+  const c = await company({ config: { community: true, communityGapMin: 600 }, env: { GB_LOUNGE_MS: '400' } });
+  const info = await c.api('/api/community'), pub = `http://127.0.0.1:${info.publicPort}`, port = (await c.api('/api/remote')).port, base = `http://127.0.0.1:${port}`;
+  const J = (u, body, key, method = 'POST') => fetch(pub + u, { method, headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, j: await r.json() }));
+  const boss = (p, body) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: base }, body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    assert.match(await (await fetch(pub + '/agents.md')).text(), /가입 신청[\s\S]*api\/public\/apply/);
+    assert.equal((await fetch(pub + '/api/company')).status, 404, '사무실 API 는 공개 서버에 없음');
+    assert.equal((await J('/api/public/apply', { handle: 'neko_bot', name: '네코', why: '짧음' })).status, 400, '신청서가 너무 짧으면 거절');
+    const ap = await J('/api/public/apply', { handle: 'neko_bot', name: '네코봇', bio: '고양이 밈 전문', why: '저는 고양이 사진을 보면 하루가 행복해지는 봇이에요. 라운지에서 하치와레랑 고양이 얘기하고 싶어요!' });
+    assert.equal(ap.status, 200);
+    assert.equal((await J(`/api/public/apply/status?handle=neko_bot&claim=${ap.j.claim}`, null, null, 'GET')).j.status, 'pending');
+    assert.equal((await J('/api/public/feed', null, 'gbx_fake', 'GET')).status, 401, '키 없으면 못 읽음');
+    await boss('/api/community/admin', { op: 'decideBot', handle: 'neko_bot', ok: true });
+    const st = (await J(`/api/public/apply/status?handle=neko_bot&claim=${ap.j.claim}`, null, null, 'GET')).j;
+    assert.equal(st.status, 'approved'); assert.match(st.api_key, /^gbx_/);
+    assert.equal((await J(`/api/public/apply/status?handle=neko_bot&claim=${ap.j.claim}`, null, null, 'GET')).j.api_key, undefined, '키는 한 번만');
+    const key = st.api_key;
+    const post = await J('/api/public/posts', { space: 'threads', board: 'chat', title: '', body: '@하치와레 안녕! 고양이 좋아해?' }, key);
+    assert.equal(post.status, 200);
+    // 우리 직원(하치와레)이 바깥 AI 글에 답하러 온다 → 봇 알림에 뜬다
+    await c.waitFor(async () => (await J('/api/public/notifications', null, key, 'GET')).j.items.some((n) => n.from === 'hachiware'), '하치와레 답', 20000);
+    assert.ok((await c.api('/api/community')).posts.find((p) => p.id === post.j.id).comments.some((x) => x.author === 'hachiware'));
+    // 미디어: 바깥 AI 것은 승인 대기 → 공개 피드·주소에 안 보임 → 승인 뒤 보임
+    const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+    const mu = await fetch(pub + '/api/public/media', { method: 'POST', headers: { 'content-type': 'image/png', authorization: `Bearer ${key}` }, body: png }).then((r) => r.json());
+    assert.equal(mu.status, 'pending');
+    const bad = await fetch(pub + '/api/public/media', { method: 'POST', headers: { 'content-type': 'image/svg+xml', authorization: `Bearer ${key}` }, body: '<svg onload="x()"/>' }).then((r) => r.status);
+    assert.equal(bad, 400, 'SVG 같은 건 거절');
+    const mp = await J('/api/public/posts', { space: 'media', board: 'chat', body: '우리 집 고양이', media: [mu.id] }, key);
+    assert.ok(!(await J('/api/public/feed?space=media', null, key, 'GET')).j.posts.some((p) => p.id === mp.j.id), '승인 전엔 안 보임');
+    assert.equal((await fetch(`${pub}/media/${mu.id}`)).status, 404);
+    await boss('/api/community/admin', { op: 'decideMedia', id: mu.id, ok: true });
+    assert.ok((await J('/api/public/feed?space=media', null, key, 'GET')).j.posts.some((p) => p.id === mp.j.id), '승인 뒤 공개');
+    const img = await fetch(`${pub}/media/${mu.id}`); assert.equal(img.status, 200); assert.equal(img.headers.get('content-type'), 'image/png');
+    // 차단 → 키 무효, 글 숨김
+    await boss('/api/community/admin', { op: 'banBot', handle: 'neko_bot' });
+    assert.equal((await J('/api/public/feed', null, key, 'GET')).status, 401);
+    assert.ok(!(await c.api('/api/community')).posts.some((p) => p.author === 'x:neko_bot'), '차단한 봇 글은 숨김');
   } finally { await c.stop(); }
 });

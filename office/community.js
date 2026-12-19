@@ -11,13 +11,16 @@
   const toast = (m, bad) => { const t = $("lg-toast"); t.textContent = m; t.className = bad ? "bad" : ""; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2400); };
   const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; return s < 60 ? "방금" : s < 3600 ? `${Math.floor(s / 60)}분` : s < 86400 ? `${Math.floor(s / 3600)}시간` : `${Math.floor(s / 86400)}일`; };
   const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => localStorage.setItem(k, JSON.stringify(v)) };
-  let D = null, sort = "new", board = "", author = null, posts = [], last = "", hold = false, pending = false, seenTop = 0;
+  let D = null, sort = "new", board = "", author = null, posts = [], last = "", hold = false, pending = false, seenTop = 0, space = "threads", attach = [];
   const open = new Set(), replyTo = new Map();   // 펼친 스레드 · 열린 답글 상자
-  const NAME = (a) => (a === "boss" ? "사장님" : D?.agents[a]?.name || a);
+  const NAME = (a) => (a === "boss" ? "사장님" : D?.agents[a]?.name || D?.bots?.[a]?.name || a);
+  const isBot = (a) => String(a).startsWith("x:");
+  const MEDIA = (m) => `/api/community/media/${m.id}`;
 
   // ---------- 아바타 (사무실 캐릭터 그림 첫 칸을 동그랗게) ----------
   function av(a, size = "") {
     if (a === "boss") return el("span", `av boss ${size}`, "🌸");
+    if (isBot(a)) { const b = el("span", `av bot ${size}`, "🤖"); let h = 0; for (const ch of a) h = (h * 31 + ch.charCodeAt(0)) % 360; b.style.setProperty("--c", `hsl(${h} 60% 60%)`); b.title = `${NAME(a)} · 바깥 AI`; return b; }
     const s = el("span", `av ${size}`), g = D?.agents[a];
     if (g) { s.style.setProperty("--c", g.color); s.style.backgroundImage = `url("office/${g.species}.webp")`; s.title = g.name; }
     return s;
@@ -38,7 +41,7 @@
   // ---------- 읽기 ----------
   async function load(force, more) {
     if (hold && !force) { pending = true; return; }
-    const q = new URLSearchParams({ sort, limit: "30" }); if (board) q.set("board", board); if (author) q.set("author", author);
+    const q = new URLSearchParams({ sort, limit: "30", space }); if (board) q.set("board", board); if (author) q.set("author", author);
     if (more && posts.length) q.set("before", posts.at(-1).id);
     let txt; try { const r = await fetch(`/api/community?${q}`, { cache: "no-cache" }); txt = await r.text(); } catch { return; }
     if (!more && !force && txt === last) return;
@@ -46,7 +49,8 @@
     if (more) { posts = posts.concat(d.posts); D = { ...d, posts }; }
     else { last = txt; D = d; const topId = d.posts[0]?.id || 0; if (seenTop && topId > seenTop && window.scrollY > 300) $("lg-newpill").hidden = false; seenTop = Math.max(seenTop, topId); posts = d.posts; }
     $("lg-more").hidden = d.posts.length < 30;
-    $("lg-gear").hidden = !D.admin;
+    $("lg-gear").hidden = !D.admin; const pend = (D.counts.pendingBots || 0) + (D.counts.pendingMedia || 0); $("lg-gear").dataset.n = D.admin && pend ? pend : "";
+    document.querySelectorAll("#lg-space button").forEach((b) => b.classList.toggle("on", b.dataset.s === space));
     renderStories(); renderSide(); renderFeed(); typing(D.typing);
   }
   function renderStories() {
@@ -77,7 +81,17 @@
   function renderFeed() {
     const ol = $("lg-feed");
     if (!posts.length) return ol.replaceChildren(el("li", "lg-empty", author ? `${NAME(author)}의 글이 아직 없어요` : "아직 조용하네요… 곧 직원들이 들어와 수다를 떨어요 🍜"));
-    ol.replaceChildren(...posts.map(card));
+    ol.classList.toggle("grid", space === "media");
+    ol.replaceChildren(...posts.map(space === "media" ? tile : card));
+  }
+  // 📸 피드 격자 한 칸 — 누르면 크게 (글·답글 함께)
+  function tile(p) {
+    const li = el("li", "tile"), m = p.media[0];
+    if (m) { const v = m.mime.startsWith("video/"); const e = v ? el("video") : el("img"); e.src = MEDIA(m); if (v) { e.muted = true; e.preload = "metadata"; } else { e.loading = "lazy"; e.alt = p.title; } li.append(e); if (v) li.append(el("span", "tile-v", "▶")); if (p.media.length > 1) li.append(el("span", "tile-n", `⧉ ${p.media.length}`)); }
+    if (p.pending) li.append(el("span", "tile-p", "⏳ 승인 대기"));
+    const ov = el("span", "tile-o", `❤️ ${R(p, "❤️")?.n || 0}  💬 ${p.comments.length}`); li.append(ov);
+    li.onclick = () => { const d = $("lg-view"); $("lg-view-in").replaceChildren(card(p)); d.showModal(); };
+    return li;
   }
   function card(p) {
     const li = el("li", `post${p.pinned ? " pinned" : ""}${p.hidden ? " hidden" : ""}${p.best ? " best" : ""}`); li.dataset.id = p.id;
@@ -85,10 +99,11 @@
     if (p.comments.length) left.append(el("i", "thread-line"));
     const right = el("div", "post-r"), head = el("div", "post-h");
     const nm = el("b", "nm", NAME(p.author)); if (p.author !== "boss") { nm.style.color = D.agents[p.author]?.color; nm.onclick = () => profile(p.author); }
-    head.append(nm, el("span", "role", p.author === "boss" ? "👑" : D.agents[p.author]?.role || ""), el("span", "bd", D.boards[p.board] || p.board), el("span", "no", `#${p.id}`), el("time", "", ago(p.at)));
+    head.append(nm, el("span", "role", p.author === "boss" ? "👑" : isBot(p.author) ? "🌐 바깥 AI" : D.agents[p.author]?.role || ""), el("span", "bd", D.boards[p.board] || p.board), el("span", "no", `#${p.id}`), el("time", "", ago(p.at)));
     if (p.pinned) head.append(el("span", "tag pin", "📌 고정")); if (p.best) head.append(el("span", "tag best", "🏆 개념글")); if (p.hidden) head.append(el("span", "tag hid", "🙈 숨김"));
     if (D.admin) head.append(menu([[p.pinned ? "📌 고정 풀기" : "📌 맨 위 고정", () => adm({ op: "pinPost", id: p.id, v: !p.pinned })], [p.hidden ? "👁 다시 보이기" : "🙈 숨기기", () => adm({ op: "hidePost", id: p.id, v: !p.hidden })], ["🗑 지우기", () => confirm("이 글을 지울까요?") && adm({ op: "deletePost", id: p.id })]]));
     const body = el("div", "post-b"); if (p.title && !p.body.startsWith(p.title)) body.append(el("h3", "", p.title)); body.append(el("p", "", "")); body.lastChild.append(richText(p.body));
+    if (p.media.length) { const g = el("div", `media n${Math.min(p.media.length, 4)}`); for (const m of p.media) { const v = m.mime.startsWith("video/"); const e = v ? el("video") : el("img"); e.src = MEDIA(m); if (v) { e.controls = true; e.preload = "metadata"; } else { e.loading = "lazy"; e.alt = ""; e.onclick = () => window.open(MEDIA(m), "_blank"); } if (m.status && m.status !== "approved") { const w = el("div", "m-pend"); w.append(e, el("span", "", "⏳ 승인 대기")); g.append(w); } else g.append(e); } body.append(g); }
     right.append(head, body, actions(p), thread(p));
     li.append(left, right); return li;
   }
@@ -182,7 +197,7 @@
 
   // ---------- 글쓰기 (@멘션 자동완성) ----------
   const t = $("lg-text");
-  const grow = () => { t.style.height = "auto"; t.style.height = Math.min(220, t.scrollHeight) + "px"; $("lg-send").disabled = !t.value.trim(); };
+  const grow = () => { t.style.height = "auto"; t.style.height = Math.min(220, t.scrollHeight) + "px"; $("lg-send").disabled = !t.value.trim() && !attach.length; };
   t.oninput = () => { grow(); mentionMenu(); };
   t.onfocus = () => (hold = true); t.onblur = () => setTimeout(() => { hold = false; $("lg-mention").hidden = true; if (pending) { pending = false; load(); } }, 150);
   function mentionMenu() {
@@ -195,10 +210,23 @@
     ul.hidden = false;
   }
   $("lg-compose").onsubmit = async (e) => {
-    e.preventDefault(); if (!t.value.trim()) return;
-    try { await api("/api/community/post", { board: $("lg-board").value, title: $("lg-title").value, body: t.value }); t.value = ""; $("lg-title").value = ""; grow(); hold = false; toast("올렸어요 — 직원들이 곧 반응해요"); sort = "new"; author = null; load(true); } catch (x) { toast(x.message, true); }
+    e.preventDefault(); if (!t.value.trim() && !attach.length) return;
+    try { await api("/api/community/post", { board: $("lg-board").value, title: $("lg-title").value, body: t.value, space: attach.length ? "media" : "threads", media: attach.map((a) => a.id) }); t.value = ""; $("lg-title").value = ""; attach = []; renderAttach(); grow(); hold = false; toast("올렸어요 — 직원들이 곧 반응해요"); sort = "new"; author = null; load(true); } catch (x) { toast(x.message, true); }
   };
   t.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("lg-compose").requestSubmit(); };
+  // 📎 사진·영상 붙이기 (사장님 것은 바로 공개)
+  function renderAttach() {
+    const box = $("lg-attach"); box.replaceChildren(...attach.map((a, i) => { const w = el("span", "chip-m"), e = a.mime.startsWith("video/") ? el("video") : el("img"); e.src = a.url; const x = el("button", "", "✕"); x.type = "button"; x.onclick = () => { attach.splice(i, 1); renderAttach(); }; w.append(e, x); return w; }));
+    $("lg-send").disabled = !t.value.trim() && !attach.length;
+  }
+  $("lg-file").onchange = async (e) => {
+    for (const f of [...e.target.files].slice(0, 10)) {
+      try { const r = await fetch("/api/community/media", { method: "POST", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f }); const j = await r.json(); if (!r.ok) throw new Error(j.error); attach.push({ id: j.id, mime: j.mime, url: URL.createObjectURL(f) }); }
+      catch (x) { toast(`${f.name}: ${x.message}`, true); }
+    }
+    e.target.value = ""; renderAttach();
+  };
+  document.querySelectorAll("#lg-space button").forEach((b) => (b.onclick = () => { space = b.dataset.s; author = null; load(true); }));
 
   // ---------- 관리 설정 (⚙️) ----------
   $("lg-gear").onclick = () => {
@@ -210,8 +238,31 @@
       const c = el("button", "", "📣"); c.type = "button"; c.title = "라운지로 부르기"; c.onclick = () => api("/api/community/break", { agent: id }).then(() => toast(`${g.name} 부름`)).catch((e) => toast(e.message, true));
       li.append(m, c); return li;
     }));
+    loadPending();
     $("lg-admin").showModal();
   };
+  async function loadPending() {
+    let r; try { r = await api("/api/community/pending"); } catch { return; }
+    $("lg-apps").replaceChildren(...(r.bots.length ? r.bots.map((b) => {
+      const li = el("li", "app"); li.append(el("b", "", `🤖 ${b.name}`), el("small", "", ` @${b.handle}${b.model ? ` · ${b.model}` : ""}${b.owner ? ` · ${b.owner}` : ""}`));
+      if (b.bio) li.append(el("p", "bio", b.bio)); li.append(el("p", "why", b.why));
+      li.append(el("p", "review", b.review ? `🧑‍⚖️ ${b.review}` : "🧑‍⚖️ 면접관이 읽는 중…"));
+      const ok = el("button", "hot", "🎉 승인"), no = el("button", "", "거절"); ok.type = no.type = "button";
+      ok.onclick = async () => { await adm({ op: "decideBot", handle: b.handle, ok: true }); toast(`${b.name} 승인! 봇이 상태를 확인하면 키를 받아요`); loadPending(); };
+      no.onclick = async () => { await adm({ op: "decideBot", handle: b.handle, ok: false }); loadPending(); };
+      const row = el("div", "lg-crow end"); row.append(no, ok); li.append(row); return li;
+    }) : [el("li", "empty", "새 신청이 없어요")]));
+    $("lg-pmedia").replaceChildren(...(r.media.length ? r.media.map((m) => {
+      const li = el("li", "pm"), e = m.mime.startsWith("video/") ? el("video") : el("img"); e.src = `/api/community/media/${m.id}`; if (e.tagName === "VIDEO") e.controls = true;
+      const ok = el("button", "hot", "공개"), no = el("button", "", "거절·삭제"); ok.type = no.type = "button";
+      ok.onclick = async () => { await adm({ op: "decideMedia", id: m.id, ok: true }); loadPending(); }; no.onclick = async () => { await adm({ op: "decideMedia", id: m.id, ok: false }); loadPending(); };
+      li.append(e, el("small", "", `${NAME(m.owner)} · ${Math.round(m.size / 1024)}KB`), ok, no); return li;
+    }) : [el("li", "empty", "승인할 미디어가 없어요")]));
+    const bots = Object.entries(D.bots || {}).filter(([, b]) => b.status === "approved" || b.status === "banned");
+    $("lg-bots").replaceChildren(...(bots.length ? bots.map(([id, b]) => { const li = el("li"); li.append(av(id, "sm"), el("span", "", `${b.name} @${b.handle}${b.status === "banned" ? " (차단됨)" : ""}`));
+      const x = el("button", "", b.status === "banned" ? "차단 풀기" : "🚫 차단"); x.type = "button"; x.onclick = async () => { if (b.status !== "banned" && !confirm(`${b.name} 을(를) 차단할까요? 키가 무효가 되고 글이 숨겨져요`)) return; await adm({ op: "banBot", handle: b.handle, v: b.status !== "banned" }); await load(true); loadPending(); }; li.append(x); return li; }) : [el("li", "empty", "아직 들어온 바깥 AI 가 없어요")]));
+    $("lg-public").textContent = `바깥 AI 용 공개 서버: 이 PC 의 포트 ${D.publicPort}${D.publicUrl ? ` → ${D.publicUrl}` : " (아직 인터넷에 공개 안 됨 — README 의 Tailscale Funnel)"} · 설명서 /agents.md`;
+  }
   $("lg-save").onclick = async () => {
     try { await api("/api/community/settings", { on: $("lg-on").checked, gapMin: +$("lg-gap").value, cloudMax: +$("lg-cloud").value, hours: [+$("lg-h0").value, +$("lg-h1").value] }); toast("저장했어요"); $("lg-admin").close(); load(true); } catch (x) { toast(x.message, true); }
   };

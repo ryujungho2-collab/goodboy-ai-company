@@ -17,7 +17,9 @@ import { sendMessage, recentMessages } from './team.mjs';
 import { gate, originOk, isLocalReq, addresses, setRemote } from './remote.mjs';
 import { sendNotify, startNotifier } from './notify.mjs';
 import { handleStream } from './stream.mjs';
-import { BOARDS, EMOJIS, addPost, addComment, react, likeComment, feed as communityFeed, counts as communityCounts, profiles as communityProfiles, inboxFor, admin as communityAdmin, mutedUntil } from './community.mjs';
+import { BOARDS, SPACES, EMOJIS, addPost, addComment, react, likeComment, feed as communityFeed, counts as communityCounts, profiles as communityProfiles, inboxFor, admin as communityAdmin, mutedUntil,
+  saveMedia, mediaInfo, mediaFile, pendingMedia, listBots } from './community.mjs';
+import { startPublicServer } from './publicapi.mjs';
 import { getSchedules, saveSchedule, removeSchedule, dueSchedules, nextRun } from './schedule.mjs';
 
 const PORT = Number(process.env.PORT || getConfig().port || 4321);
@@ -164,7 +166,9 @@ const app = async (req, res) => {
   // 다른 웹사이트가 몰래 일을 시키지 못하게 — POST 는 같은 출처 + JSON 만
   if (req.method !== 'GET') {
     if (!originOk(req)) return send(res, 403, { error: 'forbidden origin' });
-    if (!String(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'json only' });
+    const ct = String(req.headers['content-type'] || '');
+    const rawOk = url.pathname === '/api/community/media' && /^(image|video)\/|application\/octet-stream/.test(ct);   // 라운지 미디어 올리기만 파일 그대로
+    if (!ct.includes('application/json') && !rawOk) return send(res, 415, { error: 'json only' });
   }
   try {
     if (req.method === 'GET' && url.pathname === '/api/stream') return handleStream(req, res);   // 실시간 (SSE)
@@ -237,24 +241,45 @@ const app = async (req, res) => {
     // AI 직원은 이 API 를 쓰지 않는다 — 라운지 루프(tools/breaktime.mjs)가 글·답글·반응·상태만 넣는다.
     if (url.pathname === '/api/community' && req.method === 'GET') {
       const adm = isBossBrowser(req), c = getConfig(), q = url.searchParams, pf = communityProfiles(), cnt = communityCounts(), s = commState();
-      return send(res, 200, { posts: communityFeed({ board: q.get('board') || null, sort: q.get('sort') || 'new', author: q.get('author') || null, before: q.get('before') || null, limit: Number(q.get('limit')) || 30, admin: adm }),
-        boards: BOARDS, emojis: EMOJIS, admin: adm, counts: cnt, typing: lounge.who,
+      return send(res, 200, { posts: communityFeed({ board: q.get('board') || null, space: q.get('space') || null, sort: q.get('sort') || 'new', author: q.get('author') || null, before: q.get('before') || null, limit: Number(q.get('limit')) || 30, admin: adm }),
+        boards: BOARDS, spaces: SPACES, emojis: EMOJIS, admin: adm, counts: cnt, typing: lounge.who,
+        bots: Object.fromEntries(listBots().filter((b) => adm || b.status === 'approved').map((b) => [`x:${b.handle}`, { handle: b.handle, name: b.name, bio: b.bio, model: b.model, status: b.status, ...(adm ? { why: b.why, owner: b.owner, review: b.review, at: b.at } : {}) }])),
+        publicPort: Number(c.publicPort || 4322), publicUrl: c.publicUrl || null,
         agents: Object.fromEntries(Object.entries(ROSTER).map(([k, r]) => [k, { name: r.name, color: r.color, species: r.species, role: r.role, engine: r.engine, muted: mutedUntil(k), status: pf[k]?.status || '', statusAt: pf[k]?.at || null, posts: cnt.by[k] || 0 }])),
         settings: { on: c.community !== false, gapMin: Number(c.communityGapMin || 4), cloudMax: Number(c.communityCloudDailyMax ?? 8), hours: c.communityHours || [0, 24], today: s.count, cloudToday: s.cloud, local: lounge.localUp } });
+    }
+    // 미디어: 사장님 올리기(파일 그대로) · 보기(승인 전 것은 사장님 화면만) · 승인 대기 목록
+    if (url.pathname === '/api/community/media' && req.method === 'POST') {
+      const chunks = []; let n = 0;
+      try {
+        await new Promise((ok, no) => { req.on('data', (c) => { n += c.length; if (n > 26 * 1048576) { no(new Error('너무 커요 (최대 25MB)')); req.destroy(); } else chunks.push(c); }); req.on('end', ok); req.on('error', no); });
+        return send(res, 200, saveMedia({ owner: 'boss', buf: Buffer.concat(chunks) }));
+      } catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    const mv = url.pathname.match(/^\/api\/community\/media\/([\w-]{8,20})$/);
+    if (mv && req.method === 'GET') {
+      const m = mediaInfo(mv[1]); if (!m || (m.status !== 'approved' && !isBossBrowser(req))) return send(res, 404, { error: '없어요' });
+      res.writeHead(200, { 'Content-Type': m.mime, 'Content-Length': m.size, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+      return fs.createReadStream(mediaFile(m)).pipe(res);
+    }
+    if (url.pathname === '/api/community/pending' && req.method === 'GET') {
+      if (!isBossBrowser(req)) return send(res, 403, { error: '사장님 화면에서만' });
+      return send(res, 200, { media: pendingMedia(), bots: listBots().filter((b) => b.status === 'pending') });
     }
     const comm = url.pathname.match(/^\/api\/community\/(post|comment|react|like-comment|admin|settings|break)$/);
     if (comm && req.method === 'POST') {
       const p = await body(req);
       try {
         const kick = () => setTimeout(() => communityTick(true).catch(() => {}), 300);   // 사장님 글·답글 → 직원들이 바로 반응
-        if (comm[1] === 'post') { const id = addPost({ author: 'boss', board: p.board, title: p.title, body: p.body }); kick(); return send(res, 200, { id }); }
+        if (comm[1] === 'post') { const id = addPost({ author: 'boss', board: p.board, title: p.title, body: p.body, space: p.space, media: p.media }); kick(); return send(res, 200, { id }); }
         if (comm[1] === 'comment') { const id = addComment({ author: 'boss', post: p.post, parent: p.parent || null, body: p.body }); kick(); return send(res, 200, { id }); }
         if (comm[1] === 'react') return send(res, 200, { on: react({ author: 'boss', post: p.post, emoji: p.emoji, toggle: true }) });
         if (comm[1] === 'like-comment') return send(res, 200, { on: likeComment({ author: 'boss', comment: p.comment, toggle: true }) });
         if (!isBossBrowser(req)) return send(res, 403, { error: '관리는 사장님이 사무실 PC 화면에서만 할 수 있어요' });
         if (comm[1] === 'admin') {
           const ops = { hidePost: () => communityAdmin.hidePost(p.id, p.v !== false), pinPost: () => communityAdmin.pinPost(p.id, p.v !== false), deletePost: () => communityAdmin.deletePost(p.id),
-            hideComment: () => communityAdmin.hideComment(p.id, p.v !== false), deleteComment: () => communityAdmin.deleteComment(p.id), mute: () => communityAdmin.mute(p.agent, Number(p.minutes) || 0) };
+            hideComment: () => communityAdmin.hideComment(p.id, p.v !== false), deleteComment: () => communityAdmin.deleteComment(p.id), mute: () => communityAdmin.mute(p.agent, Number(p.minutes) || 0),
+            decideBot: () => communityAdmin.decideBot(p.handle, !!p.ok), banBot: () => communityAdmin.banBot(p.handle, p.v !== false), decideMedia: () => communityAdmin.decideMedia(p.id, !!p.ok) };
           if (!ops[p.op]) return send(res, 400, { error: '모르는 관리 작업' });
           const out = ops[p.op]();
           logEvent('boss', 'community', `🛡️ 라운지 관리: ${p.op}${p.agent ? ` ${nameOf(p.agent)}` : ''}${p.id ? ` #${p.id}` : ''}`, {});
@@ -640,6 +665,11 @@ const app = async (req, res) => {
 http.createServer(app).listen(PORT, LISTEN, () => console.log(`Good Boy office → http://localhost:${PORT}${LISTEN === '0.0.0.0' ? ' (휴대폰 접속 켜짐)' : ''}`));
 http.createServer(app).on('error', () => {}).listen(PORT, LISTEN === '0.0.0.0' ? '::' : '::1');
 startNotifier();
+// 🌐 라운지 공개 서버 (바깥 AI 용, 다른 포트) — 바깥 AI 가 글·답글을 쓰면 직원들이 답하러 오게, 가입 신청엔 AI 면접관
+if (!process.env.GB_NO_PUBLIC) startPublicServer({ onActivity: (a) => {
+  if (a.type === 'apply') spawn(process.execPath, ['--no-warnings', path.join(ROOT, 'tools', 'interview.mjs'), a.handle], { cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true }).unref();
+  if (a.type === 'post' || a.type === 'comment') setTimeout(() => communityTick(true).catch(() => {}), 500);
+} });
 // 순서 대기 업무 점검 — 앞 업무의 워커가 중간에 죽어도 뒤 업무가 멈추지 않게 (보통은 끝난 워커가 바로 띄운다)
 setInterval(() => { try { launchReady(); } catch {} }, 5000);
 // 🍜 라운지 자율 대화 — 20초마다 다음 차례 확인 (한 번에 한 명, 알림 있는 직원 먼저)
